@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 
 	"profiler/internal/config"
 	sqlcdb "profiler/internal/db"
@@ -68,7 +70,6 @@ func run() error {
 	slogger.Info("service starting",
 		"env", cfg.AppEnv,
 		"http_port", cfg.HTTPPort,
-		"grpc_port", cfg.GRPCPort,
 		"dhcp_enabled", cfg.DHCPEnabled,
 		"dhcp_listen", cfg.DHCPListen,
 		"fb_cloud_enabled", cfg.FBCloudEnabled,
@@ -143,7 +144,6 @@ func run() error {
 	notifier := grpcapi.NewNotifier()
 
 	// gRPC ContextProvider server
-	grpcAddr := ":" + cfg.GRPCPort
 	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier)
 
 	// DHCP listener (passive collector)
@@ -160,21 +160,20 @@ func run() error {
 		}()
 	}
 
+	// Single port serves both HTTP/1.1 and gRPC (HTTP/2 h2c) via content-type routing.
+	httpHandler := httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier)
+	muxHandler := grpcSrv.Handler(httpHandler)
+
 	httpServer := &http.Server{
 		Addr:              httpAddr,
-		Handler:           httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier),
+		Handler:           h2c.NewHandler(muxHandler, &http2.Server{}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 1)
 	go func() {
-		slogger.Info("http listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
+		slogger.Info("http+grpc listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-	}()
-	go func() {
-		if err := grpcSrv.ListenAndServe(grpcAddr); err != nil {
 			errCh <- err
 		}
 	}()

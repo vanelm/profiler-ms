@@ -23,11 +23,9 @@ services:
     restart: unless-stopped
     ports:
       - "${PROFILER_HTTP_PORT:-8080}:8080"
-      - "${PROFILER_GRPC_PORT:-9090}:9090"
     environment:
       APP_ENV: development
       PROFILER_HTTP_PORT: "8080"
-      PROFILER_GRPC_PORT: "9090"
       URSA_PG_DSN: "postgres://${URSA_PG_USER:-ursa}:${URSA_PG_PASSWORD:-changeme}@postgres:5432/${URSA_PG_DB:-ursa}?sslmode=disable"
       URSA_PROFILER_DHCP_ENABLED: "false"
       URSA_PROFILER_FB_API_KEY: "${URSA_PROFILER_FB_API_KEY:-}"

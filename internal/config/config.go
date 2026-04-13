@@ -12,9 +12,6 @@ type Config struct {
 	HTTPPort string
 	AppEnv   string // development, staging, production
 
-	// gRPC
-	GRPCPort string
-
 	// PostgreSQL
 	PGDSN string
 
@@ -49,7 +46,6 @@ func Load() (*Config, error) {
 	c := &Config{
 		HTTPPort:   envDefault("PROFILER_HTTP_PORT", "8080"),
 		AppEnv:     envAppEnv("APP_ENV", "development"),
-		GRPCPort:   envDefault("PROFILER_GRPC_PORT", "9090"),
 		PGDSN:      strings.TrimSpace(os.Getenv("URSA_PG_DSN")),
 		DHCPEnabled: envBool("URSA_PROFILER_DHCP_ENABLED", true),
 		DHCPListen:  envDefault("URSA_PROFILER_DHCP_LISTEN", ":6767"),

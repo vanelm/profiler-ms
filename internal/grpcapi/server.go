@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 
 	"github.com/sqlc-dev/pqtype"
@@ -29,26 +30,34 @@ type Server struct {
 
 // NewServer creates a gRPC context provider server.
 func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier) *Server {
-	return &Server{
+	gs := grpc.NewServer()
+	s := &Server{
 		eng:      eng,
 		pg:       pg,
 		notifier: notifier,
+		grpcSrv:  gs,
 	}
+	contextv1.RegisterContextProviderServer(gs, s)
+	reflection.Register(gs)
+	return s
 }
 
-// ListenAndServe starts the gRPC server on the given address.
-func (s *Server) ListenAndServe(addr string) error {
-	lis, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("grpc listen: %w", err)
-	}
+// GRPCServer returns the underlying *grpc.Server for use with a shared listener/mux.
+func (s *Server) GRPCServer() *grpc.Server {
+	return s.grpcSrv
+}
 
-	s.grpcSrv = grpc.NewServer()
-	contextv1.RegisterContextProviderServer(s.grpcSrv, s)
-	reflection.Register(s.grpcSrv)
-
-	logGRPC().Info("listening", "addr", addr)
-	return s.grpcSrv.Serve(lis)
+// Handler returns an http.Handler that routes gRPC requests to the gRPC server
+// and everything else to the provided HTTP handler. Use this with h2c to serve
+// both protocols on a single port.
+func (s *Server) Handler(httpHandler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+			s.grpcSrv.ServeHTTP(w, r)
+		} else {
+			httpHandler.ServeHTTP(w, r)
+		}
+	})
 }
 
 // GracefulStop gracefully stops the gRPC server.
