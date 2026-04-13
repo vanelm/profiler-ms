@@ -1,4 +1,71 @@
 basePath: /
+definitions:
+  engine.MatchResult:
+    properties:
+      device_class:
+        type: string
+      device_id:
+        type: integer
+      device_name:
+        type: string
+      manufacturer:
+        type: string
+      os_name:
+        type: string
+      score:
+        description: 0-100 confidence
+        type: integer
+      source:
+        description: '"manual", "upstream", "api"'
+        type: string
+      version:
+        type: string
+    type: object
+  httpapi.profileRequest:
+    properties:
+      dhcp_fingerprint:
+        type: string
+      dhcp_vendor:
+        type: string
+      hostname:
+        type: string
+      mac:
+        type: string
+      user_agent:
+        type: string
+    type: object
+  httpapi.setLogLevelRequest:
+    properties:
+      level:
+        type: string
+    type: object
+  httpapi.signaturePayload:
+    properties:
+      device_class:
+        type: string
+      device_name:
+        type: string
+      dhcp_fingerprint:
+        type: string
+      dhcp_vendor:
+        type: string
+      enabled:
+        type: boolean
+      hostname_regex:
+        type: string
+      mac_prefix:
+        type: string
+      manufacturer:
+        type: string
+      notes:
+        type: string
+      os_name:
+        type: string
+      score:
+        type: integer
+      version:
+        type: string
+    type: object
 host: 127.0.0.1:8080
 info:
   contact:
@@ -7,6 +74,184 @@ info:
   title: profiler API
   version: 1.0.0
 paths:
+  /api/v1/db/status:
+    get:
+      description: Returns availability status of the profiling engine, database,
+        cloud API, signature/endpoint counts, and sync state.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Get database status
+      tags:
+      - Database
+  /api/v1/db/sync:
+    post:
+      description: Start a Fingerbank upstream database download and ingestion.
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Trigger upstream DB sync
+      tags:
+      - Database
+  /api/v1/endpoints:
+    get:
+      description: Returns a paginated list of known endpoints.
+      parameters:
+      - description: Max results (default 50, max 1000)
+        in: query
+        name: limit
+        type: integer
+      - description: Offset for pagination
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List endpoints
+      tags:
+      - Endpoints
+  /api/v1/endpoints/{mac}:
+    get:
+      description: Returns the current state of a single endpoint.
+      parameters:
+      - description: MAC address
+        in: path
+        name: mac
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get endpoint by MAC
+      tags:
+      - Endpoints
+  /api/v1/endpoints/{mac}/classify:
+    put:
+      consumes:
+      - application/json
+      description: Override the device classification for a specific endpoint.
+      parameters:
+      - description: MAC address
+        in: path
+        name: mac
+        required: true
+        type: string
+      - description: Classification (device_name, device_class, notes)
+        in: body
+        name: body
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Manually classify an endpoint
+      tags:
+      - Endpoints
+  /api/v1/endpoints/{mac}/history:
+    get:
+      description: Returns a list of profile events for a given MAC address.
+      parameters:
+      - description: MAC address
+        in: path
+        name: mac
+        required: true
+        type: string
+      - description: Max results (default 50, max 1000)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get endpoint profiling history
+      tags:
+      - Endpoints
   /api/v1/healthz:
     get:
       description: Returns service health status
@@ -22,6 +267,310 @@ paths:
       summary: Health check
       tags:
       - System
+  /api/v1/log-level:
+    get:
+      description: Returns current global logging level. Only available in development
+        mode.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Current log level
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get logging level
+      tags:
+      - System
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Sets current global logging level. Only available in development mode.
+        Available levels: debug, info, warn, error.
+      parameters:
+      - description: Log level (query)
+        enum:
+        - debug
+        - info
+        - warn
+        - error
+        in: query
+        name: level
+        type: string
+      - description: Log level payload
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/httpapi.setLogLevelRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated log level
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Invalid payload or level
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Set logging level
+      tags:
+      - System
+  /api/v1/profile:
+    post:
+      consumes:
+      - application/json
+      description: Identify a device from its DHCP fingerprint and optional attributes.
+        Falls back to Fingerbank cloud API when configured.
+      parameters:
+      - description: Device attributes
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.profileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/engine.MatchResult'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Profile a device
+      tags:
+      - Profiling
+  /api/v1/signatures:
+    get:
+      description: Returns all manual signature rules.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List manual signatures
+      tags:
+      - Signatures
+    post:
+      consumes:
+      - application/json
+      description: Add a new manual signature rule for device matching.
+      parameters:
+      - description: Signature definition
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.signaturePayload'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Create a manual signature
+      tags:
+      - Signatures
+  /api/v1/signatures/{id}:
+    delete:
+      description: Remove a manual signature rule.
+      parameters:
+      - description: Signature ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Delete a signature
+      tags:
+      - Signatures
+    get:
+      description: Returns a single manual signature.
+      parameters:
+      - description: Signature ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get signature by ID
+      tags:
+      - Signatures
+    put:
+      consumes:
+      - application/json
+      description: Update an existing manual signature rule.
+      parameters:
+      - description: Signature ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Updated signature
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.signaturePayload'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Update a signature
+      tags:
+      - Signatures
+  /api/v1/signatures/export:
+    get:
+      description: Download all manual signatures as a JSON array.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/httpapi.signaturePayload'
+            type: array
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Export signatures
+      tags:
+      - Signatures
+  /api/v1/signatures/import:
+    post:
+      consumes:
+      - application/json
+      description: Bulk-import manual signature rules from a JSON array.
+      parameters:
+      - description: Array of signatures
+        in: body
+        name: body
+        required: true
+        schema:
+          items:
+            $ref: '#/definitions/httpapi.signaturePayload'
+          type: array
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Import signatures
+      tags:
+      - Signatures
 schemes:
 - http
 swagger: "2.0"

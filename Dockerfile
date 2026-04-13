@@ -5,6 +5,12 @@ WORKDIR /src
 # Install certificates for module download over TLS.
 RUN apk add --no-cache ca-certificates
 
+# Bypass corporate proxy / TLS-inspection issues for Go modules.
+ENV GONOSUMCHECK=* \
+    GONOSUMDB=* \
+    GOINSECURE=* \
+    GOPROXY=direct
+
 COPY go.mod go.sum ./
 RUN go mod download
 

@@ -13,13 +13,14 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	migrations "profiler/db"
+	sqlcdb "profiler/internal/db"
 )
 
 // PostgresStore wraps a PostgreSQL connection pool.
 // Add your sqlc Queries field and service-specific methods here.
 type PostgresStore struct {
-	db *sql.DB
-	// queries *sqlcdb.Queries  // uncomment after running generate-sqlc.sh
+	db      *sql.DB
+	Queries *sqlcdb.Queries
 }
 
 func NewPostgresStore(dsn string) (*PostgresStore, error) {
@@ -33,7 +34,7 @@ func NewPostgresStore(dsn string) (*PostgresStore, error) {
 	d.SetMaxIdleConns(5)
 	d.SetConnMaxLifetime(5 * time.Minute)
 	logPostgres().Debug("postgres connection pool configured", "max_open_conns", 25, "max_idle_conns", 5)
-	return &PostgresStore{db: d}, nil
+	return &PostgresStore{db: d, Queries: sqlcdb.New(d)}, nil
 }
 
 func (s *PostgresStore) Close() error {
@@ -69,7 +70,5 @@ func (s *PostgresStore) Init(_ context.Context) error {
 	return nil
 }
 
-// TODO: Add your store methods here, e.g.:
-// func (s *PostgresStore) ListThings(ctx context.Context, limit int) ([]sqlcdb.Thing, error) {
-//     return s.queries.ListThings(ctx, int32(limit))
-// }
+// DB returns the underlying sql.DB for direct access when needed.
+func (s *PostgresStore) DB() *sql.DB { return s.db }

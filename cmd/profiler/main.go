@@ -12,18 +12,22 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
 
+	"profiler/internal/config"
+	sqlcdb "profiler/internal/db"
+	"profiler/internal/dhcp"
+	"profiler/internal/engine"
+	"profiler/internal/fingerbank"
 	"profiler/internal/httpapi"
 	"profiler/internal/store"
 )
@@ -37,20 +41,19 @@ func main() {
 func run() error {
 	_ = godotenv.Load()
 
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	httpPort := getenvPortDefault("PROFILER_HTTP_PORT", "8080")
-	httpAddr := ":" + httpPort
-	appEnv := getenvAppEnv("APP_ENV", "development")
-	enableDocs := appEnv != "production"
-	if appEnv != "production" {
-		enableDocs = getenvBoolDefault("URSA_ENABLE_DOCS", true)
-	}
+	httpAddr := ":" + cfg.HTTPPort
 
 	// Configure slog with dynamic level control
 	level := &slog.LevelVar{}
-	if appEnv == "development" {
+	if cfg.AppEnv == "development" {
 		level.Set(slog.LevelDebug)
 	} else {
 		level.Set(slog.LevelInfo)
@@ -61,12 +64,21 @@ func run() error {
 
 	// Legacy logger for components still using log.Logger
 	logger := log.New(os.Stdout, "profiler ", log.LstdFlags|log.LUTC)
-	slogger.Info("service starting", "env", appEnv, "http_port", httpPort)
+	slogger.Info("service starting",
+		"env", cfg.AppEnv,
+		"http_port", cfg.HTTPPort,
+		"dhcp_enabled", cfg.DHCPEnabled,
+		"dhcp_listen", cfg.DHCPListen,
+		"fb_cloud_enabled", cfg.FBCloudEnabled,
+		"fb_api_key_set", cfg.FBAPIKey != "",
+		"fb_db_path", cfg.FBDBPath,
+		"fb_sync_cron", cfg.FBSyncCron,
+	)
 
 	// PostgreSQL — optional. Service starts without it; DB-dependent routes return 503.
 	var pgStore *store.PostgresStore
-	if pgDSN := strings.TrimSpace(os.Getenv("URSA_PG_DSN")); pgDSN != "" {
-		s, err := store.NewPostgresStore(pgDSN)
+	if cfg.PGDSN != "" {
+		s, err := store.NewPostgresStore(cfg.PGDSN)
 		if err != nil {
 			logger.Printf("postgres unavailable: %v", err)
 		} else {
@@ -80,15 +92,74 @@ func run() error {
 		}
 	}
 
+	// BadgerDB fingerprint store
+	fpStore, err := engine.OpenStore(cfg.FBDBPath)
+	if err != nil {
+		return fmt.Errorf("open fingerprint store: %w", err)
+	}
+	defer fpStore.Close()
+	eng := engine.NewEngine(fpStore)
+
+	// Load manual signatures from PG into BadgerDB on startup
+	if pgStore != nil {
+		sigs, err := pgStore.Queries.ListEnabledManualSignatures(ctx)
+		if err != nil {
+			slogger.Warn("failed to load manual signatures", "error", err)
+		} else if len(sigs) > 0 {
+			entries := make([]engine.ManualSignatureEntry, 0, len(sigs))
+			for _, s := range sigs {
+				entries = append(entries, engine.ManualSignatureEntry{
+					DHCPFingerprint: s.DhcpFingerprint.String,
+					DHCPVendor:      s.DhcpVendor.String,
+					DeviceName:      s.DeviceName,
+					DeviceClass:     s.DeviceClass,
+					Manufacturer:    s.Manufacturer.String,
+					OSName:          s.OsName.String,
+					Version:         s.Version.String,
+					Score:           int(s.Score),
+				})
+			}
+			eng.LoadManualSignatures(entries)
+		}
+	}
+
+	// Fingerbank upstream syncer (downloads + ingests upstream DB on schedule)
+	syncer := fingerbank.NewSyncer(cfg.FBAPIKey, cfg.FBDBPath, cfg.FBSeedDB, cfg.FBSyncCron, fpStore, cfg.TLSSkipVerify)
+	if err := syncer.Start(); err != nil {
+		return fmt.Errorf("start fingerbank syncer: %w", err)
+	}
+	defer syncer.Stop()
+
+	// Fingerbank cloud API client (fallback for unknown fingerprints)
+	var fbAPI *fingerbank.APIClient
+	if cfg.FBCloudEnabled {
+		fbAPI = fingerbank.NewAPIClient(cfg.FBAPIKey, cfg.TLSSkipVerify)
+		slogger.Info("fingerbank cloud API enabled")
+	}
+
+	// DHCP listener (passive collector)
+	if cfg.DHCPEnabled {
+		var queries *sqlcdb.Queries
+		if pgStore != nil {
+			queries = pgStore.Queries
+		}
+		listener := dhcp.NewListener(cfg.DHCPListen, eng, queries, fbAPI)
+		go func() {
+			if err := listener.Start(ctx); err != nil {
+				slogger.Error("dhcp listener error", "error", err)
+			}
+		}()
+	}
+
 	httpServer := &http.Server{
 		Addr:              httpAddr,
-		Handler:           httpapi.New(pgStore, logger, enableDocs, appEnv, level),
+		Handler:           httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		slogger.Info("http listening", "addr", httpAddr, "env", appEnv, "docs_enabled", enableDocs)
+		slogger.Info("http listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -101,44 +172,5 @@ func run() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)
-	}
-}
-
-func getenvPortDefault(key, fallback string) string {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return fallback
-	}
-	value = strings.TrimPrefix(value, ":")
-	if _, err := strconv.Atoi(value); err != nil {
-		return fallback
-	}
-	return value
-}
-
-func getenvBoolDefault(key string, fallback bool) bool {
-	value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	if value == "" {
-		return fallback
-	}
-	if value == "1" || value == "true" || value == "yes" || value == "on" {
-		return true
-	}
-	if value == "0" || value == "false" || value == "no" || value == "off" {
-		return false
-	}
-	return fallback
-}
-
-func getenvAppEnv(key, fallback string) string {
-	value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	if value == "" {
-		return fallback
-	}
-	switch value {
-	case "development", "staging", "production":
-		return value
-	default:
-		return fallback
 	}
 }

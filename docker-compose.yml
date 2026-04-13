@@ -16,6 +16,29 @@ services:
       timeout: 3s
       retries: 5
 
+  profiler:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    restart: unless-stopped
+    ports:
+      - "${PROFILER_HTTP_PORT:-8080}:8080"
+    environment:
+      APP_ENV: development
+      PROFILER_HTTP_PORT: "8080"
+      URSA_PG_DSN: "postgres://${URSA_PG_USER:-ursa}:${URSA_PG_PASSWORD:-changeme}@postgres:5432/${URSA_PG_DB:-ursa}?sslmode=disable"
+      URSA_PROFILER_DHCP_ENABLED: "false"
+      URSA_PROFILER_FB_API_KEY: "${URSA_PROFILER_FB_API_KEY:-}"
+      URSA_PROFILER_FB_DB_PATH: /data/fingerbank
+      URSA_PROFILER_FB_SEED_DB: /config/packaged.sqlite3
+      URSA_ENABLE_DOCS: "true"
+    volumes:
+      - fbdata:/data/fingerbank
+      - ./config:/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   adminer:
     image: adminer:latest
     restart: unless-stopped
@@ -28,5 +51,26 @@ services:
       postgres:
         condition: service_healthy
 
+  dozzle:
+    image: amir20/dozzle:latest
+    restart: unless-stopped
+    ports:
+      - "${DOZZLE_PORT:-9999}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  vector:
+    image: timberio/vector:0.34.X-debian
+    restart: unless-stopped
+    environment:
+      URSA_SYSLOG_SERVER: ${URSA_SYSLOG_SERVER:-127.0.0.1}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ../../internal/shared/config/vector.toml:/etc/vector/vector.toml:ro
+    depends_on:
+      - profiler
+    command: --config /etc/vector/vector.toml
+
 volumes:
   pgdata:
+  fbdata:

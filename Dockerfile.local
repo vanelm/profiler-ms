@@ -1,0 +1,21 @@
+# Dockerfile.local – uses a pre-built binary instead of a multi-stage Go build.
+# Usage:  go build … -o ./bin/profiler ./cmd/profiler   (host-side)
+#         docker build -f Dockerfile.local -t profiler .
+FROM alpine:3.16.3
+
+WORKDIR /app
+
+RUN addgroup -g 1000 -S app && adduser -u 1000 -S -G app app \
+    && mkdir -p /data/fingerprints \
+    && chown -R app:app /data
+
+COPY bin/profiler            /app/profiler
+COPY docs/swagger.yaml       /app/openapi.yaml
+COPY internal/shared         /app/internal/shared
+
+ENV APP_ENV=production \
+    PROFILER_HTTP_PORT=8080
+
+USER app
+
+ENTRYPOINT ["/app/profiler"]

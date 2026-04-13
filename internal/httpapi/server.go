@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 
+	"profiler/internal/engine"
+	"profiler/internal/fingerbank"
 	"profiler/internal/store"
 )
 
@@ -18,6 +20,9 @@ import (
 // Add your service dependencies here and wire them in New().
 type API struct {
 	db     *store.PostgresStore
+	eng    *engine.Engine
+	fbAPI  *fingerbank.APIClient
+	syncer *fingerbank.Syncer
 	logger *log.Logger
 	level  *slog.LevelVar
 	appEnv string
@@ -36,16 +41,32 @@ type setLogLevelRequest struct {
 //
 //	logHTTP().Debug("request received", "method", r.Method, "path", r.URL.Path)
 //	logHTTP().Warn("database unavailable", "error", err)
-func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar) http.Handler {
-	api := &API{db: pgStore, logger: logger, level: level, appEnv: appEnv}
+func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer) http.Handler {
+	api := &API{db: pgStore, eng: eng, fbAPI: fbAPI, syncer: syncer, logger: logger, level: level, appEnv: appEnv}
 
 	apiV1 := http.NewServeMux()
 	apiV1.HandleFunc("/healthz", api.handleHealth)
 	if appEnv == "development" {
 		apiV1.HandleFunc("/log-level", api.handleLogLevel)
 	}
-	// TODO: register your service-specific routes here, e.g.:
-	// apiV1.HandleFunc("/things", api.handleThings)
+
+	// Profiling
+	apiV1.HandleFunc("/profile", api.handleProfile)
+
+	// Endpoints
+	apiV1.HandleFunc("/endpoints", api.handleEndpoints)
+	apiV1.HandleFunc("/endpoints/", api.handleEndpointByMAC)
+
+	// Signatures
+	apiV1.HandleFunc("/signatures", api.handleSignatures)
+	apiV1.HandleFunc("/signatures/import", api.handleSignaturesImport)
+	apiV1.HandleFunc("/signatures/export", api.handleSignaturesExport)
+	apiV1.HandleFunc("/signatures/", api.handleSignatureByID)
+
+	// DB management
+	apiV1.HandleFunc("/db/sync", api.handleDBSync)
+	apiV1.HandleFunc("/db/status", api.handleDBStatus)
+	apiV1.HandleFunc("/db/progress", api.handleDBProgress)
 
 	mux := http.NewServeMux()
 	if enableDocs {
@@ -131,7 +152,7 @@ func (api *API) handleLogLevelPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	api.level.Set(slogLevel)
-	slog.Info("logging level changed", "new_level", newLevel)
+	logHTTP().Info("logging level changed", "new_level", newLevel)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"level":   newLevel,
 		"message": "logging level updated",
