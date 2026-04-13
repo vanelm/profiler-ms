@@ -25,9 +25,6 @@ bin/
 *.out
 coverage.out
 
-# Large data files
-/config/
-
 # Data (keep directory, ignore contents)
 /data/*
 !/data/.gitkeep

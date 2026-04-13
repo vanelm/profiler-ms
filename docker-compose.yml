@@ -30,11 +30,11 @@ services:
       URSA_PROFILER_DHCP_ENABLED: "false"
       URSA_PROFILER_FB_API_KEY: "${URSA_PROFILER_FB_API_KEY:-}"
       URSA_PROFILER_FB_DB_PATH: /data/fingerbank
-      URSA_PROFILER_FB_SEED_DB: /config/packaged.sqlite3
+      URSA_PROFILER_FB_SEED_DB: /data/seed/packaged.sqlite3
       URSA_ENABLE_DOCS: "true"
     volumes:
       - fbdata:/data/fingerbank
-      - ./config:/config:ro
+      - ./data/seed:/data/seed:ro
     depends_on:
       postgres:
         condition: service_healthy
