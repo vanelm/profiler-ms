@@ -3,7 +3,7 @@ FROM golang:1.25-alpine AS builder
 WORKDIR /src
 
 # Install certificates for module download over TLS.
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates git
 
 # Bypass corporate proxy / TLS-inspection issues for Go modules.
 ENV GONOSUMCHECK=* \
@@ -23,7 +23,15 @@ COPY db ./db
 
 RUN swag init -g cmd/profiler/main.go --parseInternal -o ./docs
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /out/profiler ./cmd/profiler
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+    -ldflags="-s -w \
+      -X profiler/internal/version.Version=${VERSION} \
+      -X profiler/internal/version.Commit=${COMMIT} \
+      -X profiler/internal/version.BuildTime=${BUILD_TIME}" \
+    -o /out/profiler ./cmd/profiler
 
 FROM alpine:3.21
 

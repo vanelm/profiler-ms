@@ -5,6 +5,18 @@
 // @host 127.0.0.1:8080
 // @BasePath /
 // @schemes http
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
+// @description Paste the JWT token (without "Bearer " prefix)
+// @tag.name Database
+// @tag.description Fingerbank database sync and status.
+// @tag.name Endpoints
+// @tag.description Profiled endpoint records.
+// @tag.name Profiling
+// @tag.description On-demand device profiling.
+// @tag.name Signatures
+// @tag.description Manual DHCP fingerprint signature CRUD and import/export.
 // @tag.name System
 // @tag.description Service status and health endpoints.
 package main
@@ -15,15 +27,16 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
+	"github.com/soheilhy/cmux"
 
 	"profiler/internal/config"
 	sqlcdb "profiler/internal/db"
@@ -33,6 +46,7 @@ import (
 	"profiler/internal/grpcapi"
 	"profiler/internal/httpapi"
 	"profiler/internal/store"
+	"profiler/internal/version"
 )
 
 func main() {
@@ -70,6 +84,8 @@ func run() error {
 	slogger.Info("service starting",
 		"env", cfg.AppEnv,
 		"http_port", cfg.HTTPPort,
+		"version", version.Version,
+		"commit", version.Commit,
 		"dhcp_enabled", cfg.DHCPEnabled,
 		"dhcp_listen", cfg.DHCPListen,
 		"fb_cloud_enabled", cfg.FBCloudEnabled,
@@ -160,20 +176,39 @@ func run() error {
 		}()
 	}
 
-	// Single port serves both HTTP/1.1 and gRPC (HTTP/2 h2c) via content-type routing.
-	httpHandler := httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier)
-	muxHandler := grpcSrv.Handler(httpHandler)
+	jwtSecret := strings.TrimSpace(os.Getenv("URSA_JWT_SECRET"))
+
+	// Single port serves both HTTP/1.1 and gRPC via cmux.
+	httpHandler := httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier, jwtSecret)
+
+	// Create a shared TCP listener for HTTP + gRPC multiplexing.
+	lis, err := net.Listen("tcp", httpAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", httpAddr, err)
+	}
+	mux := cmux.New(lis)
+	grpcLis := mux.MatchWithWriters(cmux.HTTP2MatchHeaderFieldSendSettings("content-type", "application/grpc"))
+	httpLis := mux.Match(cmux.Any())
 
 	httpServer := &http.Server{
-		Addr:              httpAddr,
-		Handler:           h2c.NewHandler(muxHandler, &http2.Server{}),
+		Handler:           httpHandler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 3)
 	go func() {
-		slogger.Info("http+grpc listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slogger.Info("grpc+http listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
+		if err := mux.Serve(); err != nil && !errors.Is(err, cmux.ErrListenerClosed) && !errors.Is(err, net.ErrClosed) {
+			errCh <- err
+		}
+	}()
+	go func() {
+		if err := grpcSrv.GRPCServer().Serve(grpcLis); err != nil {
+			errCh <- err
+		}
+	}()
+	go func() {
+		if err := httpServer.Serve(httpLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

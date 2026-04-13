@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sqlc-dev/pqtype"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -30,7 +33,16 @@ type Server struct {
 
 // NewServer creates a gRPC context provider server.
 func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier) *Server {
-	gs := grpc.NewServer()
+	gs := grpc.NewServer(
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             5 * time.Second,
+			PermitWithoutStream: true,
+		}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    15 * time.Second,
+			Timeout: 5 * time.Second,
+		}),
+	)
 	s := &Server{
 		eng:      eng,
 		pg:       pg,
@@ -38,26 +50,18 @@ func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier) 
 		grpcSrv:  gs,
 	}
 	contextv1.RegisterContextProviderServer(gs, s)
+
+	hsrv := health.NewServer()
+	hsrv.SetServingStatus("profiler", healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(gs, hsrv)
+
 	reflection.Register(gs)
 	return s
 }
 
-// GRPCServer returns the underlying *grpc.Server for use with a shared listener/mux.
+// GRPCServer returns the underlying *grpc.Server for use with cmux.
 func (s *Server) GRPCServer() *grpc.Server {
 	return s.grpcSrv
-}
-
-// Handler returns an http.Handler that routes gRPC requests to the gRPC server
-// and everything else to the provided HTTP handler. Use this with h2c to serve
-// both protocols on a single port.
-func (s *Server) Handler(httpHandler http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
-			s.grpcSrv.ServeHTTP(w, r)
-		} else {
-			httpHandler.ServeHTTP(w, r)
-		}
-	})
 }
 
 // GracefulStop gracefully stops the gRPC server.
@@ -91,35 +95,35 @@ func (s *Server) GetDeviceContext(ctx context.Context, req *contextv1.DeviceCont
 		pqMac := parseMACToPQ(mac)
 		if pqMac.Valid {
 			ep, err := s.pg.Queries.GetEndpoint(ctx, pqMac)
-		if err == nil {
-			if ep.DeviceName.Valid {
-				data["device_name"] = ep.DeviceName.String
-			}
-			if ep.DeviceClass.Valid {
-				data["device_class"] = ep.DeviceClass.String
-			}
-			if ep.Manufacturer.Valid && data["manufacturer"] == "" {
-				data["manufacturer"] = ep.Manufacturer.String
-			}
-			if ep.OsName.Valid {
-				data["os_name"] = ep.OsName.String
-			}
-			if ep.Version.Valid {
-				data["version"] = ep.Version.String
-			}
-			if ep.DhcpFingerprint.Valid {
-				data["dhcp_fingerprint"] = ep.DhcpFingerprint.String
-			}
-			if ep.DhcpVendor.Valid {
-				data["dhcp_vendor"] = ep.DhcpVendor.String
-			}
-			if ep.Hostname.Valid {
-				data["hostname"] = ep.Hostname.String
-			}
-			if ep.Score.Valid {
-				data["score"] = fmt.Sprintf("%d", ep.Score.Int16)
-			}
-			data["last_seen"] = ep.LastSeen.UTC().Format("2006-01-02T15:04:05Z")
+			if err == nil {
+				if ep.DeviceName.Valid {
+					data["device_name"] = ep.DeviceName.String
+				}
+				if ep.DeviceClass.Valid {
+					data["device_class"] = ep.DeviceClass.String
+				}
+				if ep.Manufacturer.Valid && data["manufacturer"] == "" {
+					data["manufacturer"] = ep.Manufacturer.String
+				}
+				if ep.OsName.Valid {
+					data["os_name"] = ep.OsName.String
+				}
+				if ep.Version.Valid {
+					data["version"] = ep.Version.String
+				}
+				if ep.DhcpFingerprint.Valid {
+					data["dhcp_fingerprint"] = ep.DhcpFingerprint.String
+				}
+				if ep.DhcpVendor.Valid {
+					data["dhcp_vendor"] = ep.DhcpVendor.String
+				}
+				if ep.Hostname.Valid {
+					data["hostname"] = ep.Hostname.String
+				}
+				if ep.Score.Valid {
+					data["score"] = fmt.Sprintf("%d", ep.Score.Int16)
+				}
+				data["last_seen"] = ep.LastSeen.UTC().Format("2006-01-02T15:04:05Z")
 			}
 		}
 	}

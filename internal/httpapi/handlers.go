@@ -42,6 +42,7 @@ type profileRequest struct {
 // @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/profile [post]
 func (api *API) handleProfile(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -141,12 +142,12 @@ func (api *API) recordProfileEvent(req engine.ProfileRequest, result *engine.Mat
 	}
 
 	params := sqlcdb.InsertProfileEventParams{
-		Mac:              pqtype.Macaddr{Addr: mac, Valid: true},
-		Source:           "api",
-		DhcpFingerprint:  nullStr(req.DHCPFingerprint),
-		DhcpVendor:       nullStr(req.DHCPVendor),
-		Hostname:         nullStr(req.Hostname),
-		UserAgent:        nullStr(req.UserAgent),
+		Mac:             pqtype.Macaddr{Addr: mac, Valid: true},
+		Source:          "api",
+		DhcpFingerprint: nullStr(req.DHCPFingerprint),
+		DhcpVendor:      nullStr(req.DHCPVendor),
+		Hostname:        nullStr(req.Hostname),
+		UserAgent:       nullStr(req.UserAgent),
 	}
 
 	if sourceIP := r.Header.Get("X-Forwarded-For"); sourceIP != "" {
@@ -175,10 +176,10 @@ func (api *API) recordProfileEvent(req engine.ProfileRequest, result *engine.Mat
 	}
 
 	epParams := sqlcdb.UpsertEndpointParams{
-		Mac:              params.Mac,
-		DhcpFingerprint:  params.DhcpFingerprint,
-		DhcpVendor:       params.DhcpVendor,
-		Hostname:         params.Hostname,
+		Mac:             params.Mac,
+		DhcpFingerprint: params.DhcpFingerprint,
+		DhcpVendor:      params.DhcpVendor,
+		Hostname:        params.Hostname,
 	}
 	if result != nil {
 		epParams.DeviceID = params.DeviceID
@@ -214,6 +215,7 @@ func (api *API) recordProfileEvent(req engine.ProfileRequest, result *engine.Mat
 // @Param offset query int false "Offset for pagination"
 // @Success 200 {object} map[string]any
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/endpoints [get]
 func (api *API) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if api.db == nil {
@@ -266,6 +268,7 @@ func (api *API) handleEndpointsList(w http.ResponseWriter, r *http.Request) {
 // @Failure 400 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/endpoints/{mac} [get]
 func (api *API) handleEndpointByMAC(w http.ResponseWriter, r *http.Request) {
 	if api.db == nil {
@@ -331,6 +334,7 @@ func (api *API) handleEndpointGet(w http.ResponseWriter, r *http.Request, macStr
 // @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]string
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/endpoints/{mac}/history [get]
 func (api *API) handleEndpointHistory(w http.ResponseWriter, r *http.Request, macStr string) {
 	if r.Method != http.MethodGet {
@@ -377,6 +381,7 @@ func (api *API) handleEndpointHistory(w http.ResponseWriter, r *http.Request, ma
 // @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]string
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/endpoints/{mac}/classify [put]
 func (api *API) handleEndpointClassify(w http.ResponseWriter, r *http.Request, macStr string) {
 	if r.Method != http.MethodPut {
@@ -467,6 +472,7 @@ func (api *API) handleSignatureByID(w http.ResponseWriter, r *http.Request) {
 // @Produce json
 // @Success 200 {object} map[string]any
 // @Failure 500 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures [get]
 func (api *API) handleSignaturesList(w http.ResponseWriter, r *http.Request) {
 	sigs, err := api.db.Queries.ListManualSignatures(r.Context())
@@ -502,6 +508,7 @@ type signaturePayload struct {
 // @Success 201 {object} map[string]any
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures [post]
 func (api *API) handleSignaturesCreate(w http.ResponseWriter, r *http.Request) {
 	var req signaturePayload
@@ -561,6 +568,7 @@ func (api *API) handleSignaturesCreate(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {object} map[string]any
 // @Failure 404 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures/{id} [get]
 func (api *API) handleSignatureGet(w http.ResponseWriter, r *http.Request, id int32) {
 	sig, err := api.db.Queries.GetManualSignature(r.Context(), id)
@@ -585,6 +593,7 @@ func (api *API) handleSignatureGet(w http.ResponseWriter, r *http.Request, id in
 // @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures/{id} [put]
 func (api *API) handleSignatureUpdate(w http.ResponseWriter, r *http.Request, id int32) {
 	var req signaturePayload
@@ -631,6 +640,7 @@ func (api *API) handleSignatureUpdate(w http.ResponseWriter, r *http.Request, id
 // @Param id path int true "Signature ID"
 // @Success 200 {object} map[string]any
 // @Failure 500 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures/{id} [delete]
 func (api *API) handleSignatureDelete(w http.ResponseWriter, r *http.Request, id int32) {
 	err := api.db.Queries.DeleteManualSignature(r.Context(), id)
@@ -654,6 +664,7 @@ func (api *API) handleSignatureDelete(w http.ResponseWriter, r *http.Request, id
 // @Produce json
 // @Success 202 {object} map[string]any
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/db/sync [post]
 func (api *API) handleDBSync(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -679,6 +690,7 @@ func (api *API) handleDBSync(w http.ResponseWriter, r *http.Request) {
 // @Tags Database
 // @Produce json
 // @Success 200 {object} map[string]any
+// @Security BearerAuth
 // @Router /api/v1/db/status [get]
 func (api *API) handleDBStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -754,6 +766,7 @@ func (api *API) handleDBStatus(w http.ResponseWriter, r *http.Request) {
 // @Produce text/event-stream
 // @Produce json
 // @Success 200 {object} fingerbank.Snapshot "SSE stream or single JSON snapshot"
+// @Security BearerAuth
 // @Router /api/v1/db/progress [get]
 func (api *API) handleDBProgress(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -877,6 +890,7 @@ func (api *API) reloadManualSigs(ctx context.Context) {
 // @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]string
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures/import [post]
 func (api *API) handleSignaturesImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -936,6 +950,7 @@ func (api *API) handleSignaturesImport(w http.ResponseWriter, r *http.Request) {
 // @Produce json
 // @Success 200 {array} signaturePayload
 // @Failure 503 {object} map[string]string
+// @Security BearerAuth
 // @Router /api/v1/signatures/export [get]
 func (api *API) handleSignaturesExport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

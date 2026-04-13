@@ -52,7 +52,7 @@ func (s *PostgresStore) Init(_ context.Context) error {
 		logPostgres().Error("postgres migration source failed", "error", err)
 		return fmt.Errorf("migration source: %w", err)
 	}
-	driver, err := migratepg.WithInstance(s.db, &migratepg.Config{})
+	driver, err := migratepg.WithInstance(s.db, &migratepg.Config{MigrationsTable: "profiler_schema_migrations"})
 	if err != nil {
 		logPostgres().Error("postgres migration driver failed", "error", err)
 		return fmt.Errorf("migration driver: %w", err)

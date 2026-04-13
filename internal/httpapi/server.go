@@ -10,11 +10,14 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
+	"profiler/internal/auth"
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
 	"profiler/internal/grpcapi"
 	"profiler/internal/store"
+	"profiler/internal/version"
 )
 
 // API is the HTTP handler for profiler.
@@ -43,40 +46,66 @@ type setLogLevelRequest struct {
 //
 //	logHTTP().Debug("request received", "method", r.Method, "path", r.URL.Path)
 //	logHTTP().Warn("database unavailable", "error", err)
-func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer, notifier *grpcapi.Notifier) http.Handler {
+func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer, notifier *grpcapi.Notifier, jwtSecret string) http.Handler {
 	api := &API{db: pgStore, eng: eng, fbAPI: fbAPI, syncer: syncer, notifier: notifier, logger: logger, level: level, appEnv: appEnv}
 
-	apiV1 := http.NewServeMux()
-	apiV1.HandleFunc("/healthz", api.handleHealth)
-	if appEnv == "development" {
-		apiV1.HandleFunc("/log-level", api.handleLogLevel)
+	authEnabled := jwtSecret != ""
+
+	wrap := func(scope string, fn http.HandlerFunc) http.Handler {
+		if !authEnabled {
+			return fn
+		}
+		return auth.RequireScope(scope)(fn)
+	}
+	wrapByMethod := func(readScope, writeScope string, fn http.HandlerFunc) http.Handler {
+		if !authEnabled {
+			return fn
+		}
+		return methodScopeHandler(readScope, writeScope, fn)
 	}
 
+	apiV1 := http.NewServeMux()
+	apiV1.HandleFunc("/token", api.handleTokenInfo)
+
 	// Profiling
-	apiV1.HandleFunc("/profile", api.handleProfile)
+	apiV1.Handle("/profile", wrap("profiler:read", api.handleProfile))
 
 	// Endpoints
-	apiV1.HandleFunc("/endpoints", api.handleEndpoints)
-	apiV1.HandleFunc("/endpoints/", api.handleEndpointByMAC)
+	apiV1.Handle("/endpoints", wrapByMethod("endpoints:read", "endpoints:write", api.handleEndpoints))
+	apiV1.Handle("/endpoints/", wrapByMethod("endpoints:read", "endpoints:write", api.handleEndpointByMAC))
 
 	// Signatures
-	apiV1.HandleFunc("/signatures", api.handleSignatures)
-	apiV1.HandleFunc("/signatures/import", api.handleSignaturesImport)
-	apiV1.HandleFunc("/signatures/export", api.handleSignaturesExport)
-	apiV1.HandleFunc("/signatures/", api.handleSignatureByID)
+	apiV1.Handle("/signatures", wrapByMethod("signatures:read", "signatures:write", api.handleSignatures))
+	apiV1.Handle("/signatures/import", wrap("signatures:write", api.handleSignaturesImport))
+	apiV1.Handle("/signatures/export", wrap("signatures:read", api.handleSignaturesExport))
+	apiV1.Handle("/signatures/", wrapByMethod("signatures:read", "signatures:write", api.handleSignatureByID))
 
 	// DB management
-	apiV1.HandleFunc("/db/sync", api.handleDBSync)
-	apiV1.HandleFunc("/db/status", api.handleDBStatus)
-	apiV1.HandleFunc("/db/progress", api.handleDBProgress)
+	apiV1.Handle("/db/sync", wrap("db:write", api.handleDBSync))
+	apiV1.Handle("/db/status", wrap("db:read", api.handleDBStatus))
+	apiV1.Handle("/db/progress", wrap("db:read", api.handleDBProgress))
+
+	// Build the API v1 handler chain: JWT auth wraps the entire mux.
+	var apiV1Handler http.Handler = apiV1
+	if authEnabled {
+		apiV1Handler = auth.JWTMiddleware(jwtSecret)(apiV1)
+	} else {
+		slog.Warn("URSA_JWT_SECRET not set — /api/v1/ endpoints are unprotected")
+	}
 
 	mux := http.NewServeMux()
+	// Public endpoints — no JWT required.
+	mux.HandleFunc("/api/v1/healthz", api.handleHealth)
+	mux.HandleFunc("/api/v1/version", api.handleVersion)
+	if appEnv == "development" {
+		mux.HandleFunc("/api/v1/log-level", api.handleLogLevel)
+	}
 	if enableDocs {
 		mux.HandleFunc("/swagger", api.handleSwaggerUI)
 		mux.HandleFunc("/scalar", api.handleScalarUI)
 	}
 	mux.HandleFunc("/openapi.yaml", api.handleOpenAPISpec)
-	mux.Handle("/api/v1/", http.StripPrefix("/api/v1", apiV1))
+	mux.Handle("/api/v1/", http.StripPrefix("/api/v1", apiV1Handler))
 	return withCORS(mux)
 }
 
@@ -93,6 +122,58 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
+func methodScopeHandler(readScope, writeScope string, fn http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := auth.ClaimsFromContext(r.Context())
+		if claims == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"authentication required"}`))
+			return
+		}
+		scope := readScope
+		if r.Method != http.MethodGet {
+			scope = writeScope
+		}
+		if !claims.HasScope(scope) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"insufficient scope: requires ` + scope + `"}`))
+			return
+		}
+		fn.ServeHTTP(w, r)
+	})
+}
+
+// @Summary Show JWT token claims
+// @Description Returns the decoded contents of the JWT token used in the request.
+// @Tags System
+// @Produce json
+// @Success 200 {object} map[string]any "Token claims"
+// @Failure 401 {object} map[string]string "Missing or invalid token"
+// @Security BearerAuth
+// @Router /api/v1/token [get]
+func (api *API) handleTokenInfo(w http.ResponseWriter, r *http.Request) {
+	claims := auth.ClaimsFromContext(r.Context())
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, "no token claims in context")
+		return
+	}
+	result := map[string]any{
+		"sub":    claims.Subject,
+		"iss":    claims.Issuer,
+		"scopes": claims.Scopes,
+		"org":    claims.Org,
+	}
+	if claims.ExpiresAt != nil {
+		result["exp"] = claims.ExpiresAt.Time.Format(time.RFC3339)
+	}
+	if claims.IssuedAt != nil {
+		result["iat"] = claims.IssuedAt.Time.Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 // @Summary Health check
 // @Description Returns service health status
 // @Tags System
@@ -101,6 +182,20 @@ func withCORS(next http.Handler) http.Handler {
 // @Router /api/v1/healthz [get]
 func (api *API) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// @Summary Service version
+// @Description Returns build version, git commit SHA and build timestamp.
+// @Tags System
+// @Produce json
+// @Success 200 {object} map[string]string
+// @Router /api/v1/version [get]
+func (api *API) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"version":    version.Version,
+		"commit":     version.Commit,
+		"build_time": version.BuildTime,
+	})
 }
 
 func (api *API) handleLogLevel(w http.ResponseWriter, r *http.Request) {
