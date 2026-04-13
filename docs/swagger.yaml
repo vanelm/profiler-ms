@@ -1,27 +1,6 @@
 basePath: /
 definitions:
-  engine.MatchResult:
-    properties:
-      device_class:
-        type: string
-      device_id:
-        type: integer
-      device_name:
-        type: string
-      manufacturer:
-        type: string
-      os_name:
-        type: string
-      score:
-        description: 0-100 confidence
-        type: integer
-      source:
-        description: '"manual", "upstream", "api"'
-        type: string
-      version:
-        type: string
-    type: object
-  httpapi.profileRequest:
+  internal_httpapi.profileRequest:
     properties:
       dhcp_fingerprint:
         type: string
@@ -34,12 +13,12 @@ definitions:
       user_agent:
         type: string
     type: object
-  httpapi.setLogLevelRequest:
+  internal_httpapi.setLogLevelRequest:
     properties:
       level:
         type: string
     type: object
-  httpapi.signaturePayload:
+  internal_httpapi.signaturePayload:
     properties:
       device_class:
         type: string
@@ -66,6 +45,44 @@ definitions:
       version:
         type: string
     type: object
+  profiler_internal_engine.MatchResult:
+    properties:
+      device_class:
+        type: string
+      device_id:
+        type: integer
+      device_name:
+        type: string
+      manufacturer:
+        type: string
+      os_name:
+        type: string
+      score:
+        description: 0-100 confidence
+        type: integer
+      source:
+        description: '"manual", "upstream", "api"'
+        type: string
+      version:
+        type: string
+    type: object
+  profiler_internal_fingerbank.Snapshot:
+    properties:
+      current:
+        type: integer
+      elapsed:
+        type: string
+      message:
+        type: string
+      percent:
+        type: number
+      phase:
+        type: string
+      started_at:
+        type: string
+      total:
+        type: integer
+    type: object
 host: 127.0.0.1:8080
 info:
   contact:
@@ -74,6 +91,22 @@ info:
   title: profiler API
   version: 1.0.0
 paths:
+  /api/v1/db/progress:
+    get:
+      description: |-
+        Streams real-time sync/ingestion progress via Server-Sent Events.
+        Falls back to a single JSON response when Accept header does not include text/event-stream.
+      produces:
+      - text/event-stream
+      - application/json
+      responses:
+        "200":
+          description: SSE stream or single JSON snapshot
+          schema:
+            $ref: '#/definitions/profiler_internal_fingerbank.Snapshot'
+      summary: Stream sync progress (SSE)
+      tags:
+      - Database
   /api/v1/db/status:
     get:
       description: Returns availability status of the profiling engine, database,
@@ -303,7 +336,7 @@ paths:
         in: body
         name: body
         schema:
-          $ref: '#/definitions/httpapi.setLogLevelRequest'
+          $ref: '#/definitions/internal_httpapi.setLogLevelRequest'
       produces:
       - application/json
       responses:
@@ -334,14 +367,14 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/httpapi.profileRequest'
+          $ref: '#/definitions/internal_httpapi.profileRequest'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/engine.MatchResult'
+            $ref: '#/definitions/profiler_internal_engine.MatchResult'
         "400":
           description: Bad Request
           schema:
@@ -393,7 +426,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/httpapi.signaturePayload'
+          $ref: '#/definitions/internal_httpapi.signaturePayload'
       produces:
       - application/json
       responses:
@@ -489,7 +522,7 @@ paths:
         name: body
         required: true
         schema:
-          $ref: '#/definitions/httpapi.signaturePayload'
+          $ref: '#/definitions/internal_httpapi.signaturePayload'
       produces:
       - application/json
       responses:
@@ -523,7 +556,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/httpapi.signaturePayload'
+              $ref: '#/definitions/internal_httpapi.signaturePayload'
             type: array
         "503":
           description: Service Unavailable
@@ -546,7 +579,7 @@ paths:
         required: true
         schema:
           items:
-            $ref: '#/definitions/httpapi.signaturePayload'
+            $ref: '#/definitions/internal_httpapi.signaturePayload'
           type: array
       produces:
       - application/json

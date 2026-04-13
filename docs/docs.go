@@ -17,6 +17,27 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/api/v1/db/progress": {
+            "get": {
+                "description": "Streams real-time sync/ingestion progress via Server-Sent Events.\nFalls back to a single JSON response when Accept header does not include text/event-stream.",
+                "produces": [
+                    "text/event-stream",
+                    "application/json"
+                ],
+                "tags": [
+                    "Database"
+                ],
+                "summary": "Stream sync progress (SSE)",
+                "responses": {
+                    "200": {
+                        "description": "SSE stream or single JSON snapshot",
+                        "schema": {
+                            "$ref": "#/definitions/profiler_internal_fingerbank.Snapshot"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/db/status": {
             "get": {
                 "description": "Returns availability status of the profiling engine, database, cloud API, signature/endpoint counts, and sync state.",
@@ -358,7 +379,7 @@ const docTemplate = `{
                         "name": "body",
                         "in": "body",
                         "schema": {
-                            "$ref": "#/definitions/httpapi.setLogLevelRequest"
+                            "$ref": "#/definitions/internal_httpapi.setLogLevelRequest"
                         }
                     }
                 ],
@@ -404,7 +425,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/httpapi.profileRequest"
+                            "$ref": "#/definitions/internal_httpapi.profileRequest"
                         }
                     }
                 ],
@@ -412,7 +433,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/engine.MatchResult"
+                            "$ref": "#/definitions/profiler_internal_engine.MatchResult"
                         }
                     },
                     "400": {
@@ -493,7 +514,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/httpapi.signaturePayload"
+                            "$ref": "#/definitions/internal_httpapi.signaturePayload"
                         }
                     }
                 ],
@@ -542,7 +563,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/httpapi.signaturePayload"
+                                "$ref": "#/definitions/internal_httpapi.signaturePayload"
                             }
                         }
                     },
@@ -580,7 +601,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/httpapi.signaturePayload"
+                                "$ref": "#/definitions/internal_httpapi.signaturePayload"
                             }
                         }
                     }
@@ -687,7 +708,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/httpapi.signaturePayload"
+                            "$ref": "#/definitions/internal_httpapi.signaturePayload"
                         }
                     }
                 ],
@@ -759,38 +780,7 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "engine.MatchResult": {
-            "type": "object",
-            "properties": {
-                "device_class": {
-                    "type": "string"
-                },
-                "device_id": {
-                    "type": "integer"
-                },
-                "device_name": {
-                    "type": "string"
-                },
-                "manufacturer": {
-                    "type": "string"
-                },
-                "os_name": {
-                    "type": "string"
-                },
-                "score": {
-                    "description": "0-100 confidence",
-                    "type": "integer"
-                },
-                "source": {
-                    "description": "\"manual\", \"upstream\", \"api\"",
-                    "type": "string"
-                },
-                "version": {
-                    "type": "string"
-                }
-            }
-        },
-        "httpapi.profileRequest": {
+        "internal_httpapi.profileRequest": {
             "type": "object",
             "properties": {
                 "dhcp_fingerprint": {
@@ -810,7 +800,7 @@ const docTemplate = `{
                 }
             }
         },
-        "httpapi.setLogLevelRequest": {
+        "internal_httpapi.setLogLevelRequest": {
             "type": "object",
             "properties": {
                 "level": {
@@ -818,7 +808,7 @@ const docTemplate = `{
                 }
             }
         },
-        "httpapi.signaturePayload": {
+        "internal_httpapi.signaturePayload": {
             "type": "object",
             "properties": {
                 "device_class": {
@@ -856,6 +846,63 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "string"
+                }
+            }
+        },
+        "profiler_internal_engine.MatchResult": {
+            "type": "object",
+            "properties": {
+                "device_class": {
+                    "type": "string"
+                },
+                "device_id": {
+                    "type": "integer"
+                },
+                "device_name": {
+                    "type": "string"
+                },
+                "manufacturer": {
+                    "type": "string"
+                },
+                "os_name": {
+                    "type": "string"
+                },
+                "score": {
+                    "description": "0-100 confidence",
+                    "type": "integer"
+                },
+                "source": {
+                    "description": "\"manual\", \"upstream\", \"api\"",
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "profiler_internal_fingerbank.Snapshot": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "type": "integer"
+                },
+                "elapsed": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "percent": {
+                    "type": "number"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
                 }
             }
         }
