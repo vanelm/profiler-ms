@@ -1,0 +1,4 @@
+[submodule "internal/shared"]
+	path = internal/shared
+	url = https://github.com/vanelm/ursa-shared.git
+	branch = devel

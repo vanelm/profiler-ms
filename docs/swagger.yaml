@@ -1,0 +1,30 @@
+basePath: /
+host: 127.0.0.1:8080
+info:
+  contact:
+    name: Engineering
+  description: profiler microservice.
+  title: profiler API
+  version: 1.0.0
+paths:
+  /api/v1/healthz:
+    get:
+      description: Returns service health status
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: boolean
+            type: object
+      summary: Health check
+      tags:
+      - System
+schemes:
+- http
+swagger: "2.0"
+tags:
+- description: Service status and health endpoints.
+  name: System

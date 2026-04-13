@@ -1,0 +1,63 @@
+name: Sync OpenAPI to Shared Repo
+
+on:
+  push:
+    branches:
+      - devel
+      - main
+    paths:
+      - '**.go'           # Trigger only when source code changes
+      - 'api/**'          # Or when the API description folder changes
+      - 'cmd/**'
+
+jobs:
+  sync-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Service Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.GH_PAT }} # Use our PAT for submodule access
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Install Swag
+        run: go install github.com/swaggo/swag/cmd/swag@latest
+
+      - name: Generate OpenAPI Spec via Shared Script
+        run: |
+          # Ensure the script is executable
+          chmod +x ./internal/shared/scripts/generate-openapi.sh
+
+          # Run the shared script
+          # Arguments: 1 - path to main, 2 - service name
+           ./internal/shared/scripts/generate-openapi.sh cmd/profiler/main.go profiler
+
+      - name: Push to Shared Repo
+        run: |
+          # Configure git bot identity
+          git config --global user.name "URSA-Bot"
+          git config --global user.email "bot@ursa-project.io"
+
+          # Clone the shared repo into a temp directory,
+          # checking out the same branch we're currently pushing to
+          TARGET_BRANCH=${GITHUB_REF_NAME}
+          git clone --branch $TARGET_BRANCH https://x-token-auth:${{ secrets.GH_PAT }}@github.com/vanelm/ursa-shared.git temp_shared
+
+          # Copy the generated spec into the shared repo under its service name
+          mkdir -p temp_shared/openapi
+           cp ./docs/swagger.yaml temp_shared/openapi/profiler.yaml
+
+          # Skip commit if the spec has not changed
+          cd temp_shared
+           git add openapi/profiler.yaml
+          if git diff --cached --exit-code; then
+            echo "No changes in OpenAPI spec. Skipping push."
+          else
+             git commit -m "docs: update profiler API spec from ${GITHUB_SHA::7}"
+            git push origin $TARGET_BRANCH
+          fi
