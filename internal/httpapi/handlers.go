@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/sqlc-dev/pqtype"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	sqlcdb "profiler/internal/db"
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
+	contextv1 "profiler/internal/shared/proto/context/v1"
 )
 
 // --- Profile ---
@@ -189,6 +191,16 @@ func (api *API) recordProfileEvent(req engine.ProfileRequest, result *engine.Mat
 	}
 	if err := api.db.Queries.UpsertEndpoint(ctx, epParams); err != nil {
 		logHTTP().Error("upsert endpoint failed", "error", err)
+	}
+
+	// Notify gRPC subscribers about the context change
+	if api.notifier != nil {
+		api.notifier.Publish(&contextv1.ContextChange{
+			Mac:       req.MACStr,
+			Source:    "profiler",
+			Type:      contextv1.ChangeType_CHANGE_TYPE_UPDATED,
+			ChangedAt: timestamppb.Now(),
+		})
 	}
 }
 

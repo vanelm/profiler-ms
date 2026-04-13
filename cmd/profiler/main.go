@@ -28,6 +28,7 @@ import (
 	"profiler/internal/dhcp"
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
+	"profiler/internal/grpcapi"
 	"profiler/internal/httpapi"
 	"profiler/internal/store"
 )
@@ -67,6 +68,7 @@ func run() error {
 	slogger.Info("service starting",
 		"env", cfg.AppEnv,
 		"http_port", cfg.HTTPPort,
+		"grpc_port", cfg.GRPCPort,
 		"dhcp_enabled", cfg.DHCPEnabled,
 		"dhcp_listen", cfg.DHCPListen,
 		"fb_cloud_enabled", cfg.FBCloudEnabled,
@@ -137,13 +139,20 @@ func run() error {
 		slogger.Info("fingerbank cloud API enabled")
 	}
 
+	// Context change notifier (pub/sub hub for gRPC WatchContextChanges)
+	notifier := grpcapi.NewNotifier()
+
+	// gRPC ContextProvider server
+	grpcAddr := ":" + cfg.GRPCPort
+	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier)
+
 	// DHCP listener (passive collector)
 	if cfg.DHCPEnabled {
 		var queries *sqlcdb.Queries
 		if pgStore != nil {
 			queries = pgStore.Queries
 		}
-		listener := dhcp.NewListener(cfg.DHCPListen, eng, queries, fbAPI)
+		listener := dhcp.NewListener(cfg.DHCPListen, eng, queries, fbAPI, notifier)
 		go func() {
 			if err := listener.Start(ctx); err != nil {
 				slogger.Error("dhcp listener error", "error", err)
@@ -153,14 +162,19 @@ func run() error {
 
 	httpServer := &http.Server{
 		Addr:              httpAddr,
-		Handler:           httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer),
+		Handler:           httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		slogger.Info("http listening", "addr", httpAddr, "env", cfg.AppEnv, "docs_enabled", cfg.EnableDocs)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	go func() {
+		if err := grpcSrv.ListenAndServe(grpcAddr); err != nil {
 			errCh <- err
 		}
 	}()
@@ -169,6 +183,7 @@ func run() error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
+		grpcSrv.GracefulStop()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)

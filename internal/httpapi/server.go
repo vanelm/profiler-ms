@@ -13,19 +13,21 @@ import (
 
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
+	"profiler/internal/grpcapi"
 	"profiler/internal/store"
 )
 
 // API is the HTTP handler for profiler.
 // Add your service dependencies here and wire them in New().
 type API struct {
-	db     *store.PostgresStore
-	eng    *engine.Engine
-	fbAPI  *fingerbank.APIClient
-	syncer *fingerbank.Syncer
-	logger *log.Logger
-	level  *slog.LevelVar
-	appEnv string
+	db       *store.PostgresStore
+	eng      *engine.Engine
+	fbAPI    *fingerbank.APIClient
+	syncer   *fingerbank.Syncer
+	notifier *grpcapi.Notifier
+	logger   *log.Logger
+	level    *slog.LevelVar
+	appEnv   string
 }
 
 type setLogLevelRequest struct {
@@ -41,8 +43,8 @@ type setLogLevelRequest struct {
 //
 //	logHTTP().Debug("request received", "method", r.Method, "path", r.URL.Path)
 //	logHTTP().Warn("database unavailable", "error", err)
-func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer) http.Handler {
-	api := &API{db: pgStore, eng: eng, fbAPI: fbAPI, syncer: syncer, logger: logger, level: level, appEnv: appEnv}
+func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer, notifier *grpcapi.Notifier) http.Handler {
+	api := &API{db: pgStore, eng: eng, fbAPI: fbAPI, syncer: syncer, notifier: notifier, logger: logger, level: level, appEnv: appEnv}
 
 	apiV1 := http.NewServeMux()
 	apiV1.HandleFunc("/healthz", api.handleHealth)

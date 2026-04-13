@@ -11,29 +11,34 @@ import (
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/sqlc-dev/pqtype"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	sqlcdb "profiler/internal/db"
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
+	"profiler/internal/grpcapi"
+	contextv1 "profiler/internal/shared/proto/context/v1"
 )
 
 // Listener captures relayed DHCP packets and profiles devices.
 type Listener struct {
-	addr    string
-	conn    *net.UDPConn
-	eng     *engine.Engine
-	queries *sqlcdb.Queries // nil if PG unavailable
-	fbAPI   *fingerbank.APIClient
+	addr     string
+	conn     *net.UDPConn
+	eng      *engine.Engine
+	queries  *sqlcdb.Queries // nil if PG unavailable
+	fbAPI    *fingerbank.APIClient
+	notifier *grpcapi.Notifier
 }
 
 // NewListener creates a passive DHCP listener.
-// queries and fbAPI may be nil (profiling still works, just no persistence / cloud fallback).
-func NewListener(addr string, eng *engine.Engine, queries *sqlcdb.Queries, fbAPI *fingerbank.APIClient) *Listener {
+// queries, fbAPI, and notifier may be nil.
+func NewListener(addr string, eng *engine.Engine, queries *sqlcdb.Queries, fbAPI *fingerbank.APIClient, notifier *grpcapi.Notifier) *Listener {
 	return &Listener{
-		addr:    addr,
-		eng:     eng,
-		queries: queries,
-		fbAPI:   fbAPI,
+		addr:     addr,
+		eng:      eng,
+		queries:  queries,
+		fbAPI:    fbAPI,
+		notifier: notifier,
 	}
 }
 
@@ -293,6 +298,16 @@ func (l *Listener) recordEvent(ctx context.Context, req engine.ProfileRequest, r
 	}
 	if err := l.queries.UpsertEndpoint(ctx, epParams); err != nil {
 		logDHCP().Error("upsert endpoint failed", "error", err, "mac", req.MACStr)
+	}
+
+	// Notify gRPC subscribers about the context change
+	if l.notifier != nil {
+		l.notifier.Publish(&contextv1.ContextChange{
+			Mac:       req.MACStr,
+			Source:    "profiler",
+			Type:      contextv1.ChangeType_CHANGE_TYPE_UPDATED,
+			ChangedAt: timestamppb.Now(),
+		})
 	}
 }
 

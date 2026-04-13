@@ -107,7 +107,7 @@ func TestEndToEndProfileFromPacket(t *testing.T) {
 	eng := engine.NewEngine(fpStore)
 
 	// Create listener without PG (queries=nil)
-	listener := NewListener(":0", eng, nil, nil)
+	listener := NewListener(":0", eng, nil, nil, nil)
 	_ = listener
 
 	// Build packet
