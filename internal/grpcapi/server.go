@@ -167,6 +167,26 @@ func (s *Server) WatchContextChanges(req *contextv1.WatchRequest, stream grpc.Se
 	}
 }
 
+func (s *Server) DescribeFields(_ context.Context, _ *contextv1.DescribeFieldsRequest) (*contextv1.DescribeFieldsResponse, error) {
+	return &contextv1.DescribeFieldsResponse{
+		Source: "profiler",
+		Fields: []*contextv1.FieldDescriptor{
+			{Name: "mac", Type: "string", Description: "Device MAC address"},
+			{Name: "manufacturer", Type: "string", Description: "Manufacturer name (from OUI or endpoint DB)"},
+			{Name: "oui", Type: "string", Description: "OUI prefix"},
+			{Name: "device_name", Type: "string", Description: "Profiled device name"},
+			{Name: "device_class", Type: "string", Description: "Device classification"},
+			{Name: "os_name", Type: "string", Description: "Operating system"},
+			{Name: "version", Type: "string", Description: "OS or firmware version"},
+			{Name: "dhcp_fingerprint", Type: "string", Description: "DHCP fingerprint string"},
+			{Name: "dhcp_vendor", Type: "string", Description: "DHCP vendor class"},
+			{Name: "hostname", Type: "string", Description: "Hostname from DHCP/DNS"},
+			{Name: "score", Type: "number", Description: "Profiling confidence score"},
+			{Name: "last_seen", Type: "string", Description: "Last seen timestamp (RFC 3339)"},
+		},
+	}, nil
+}
+
 // EmitChange is a convenience wrapper around the notifier for external callers.
 func (s *Server) EmitChange(mac, changeType string) {
 	ct := contextv1.ChangeType_CHANGE_TYPE_UPDATED
