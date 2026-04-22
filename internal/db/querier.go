@@ -11,30 +11,47 @@ import (
 )
 
 type Querier interface {
-	ClassifyEndpoint(ctx context.Context, arg ClassifyEndpointParams) error
-	CountEnabledManualSignatures(ctx context.Context) (int64, error)
-	CountEndpoints(ctx context.Context) (int64, error)
-	// === Statistics ===
-	CountManualSignatures(ctx context.Context) (int64, error)
-	CountProfileEvents(ctx context.Context) (int64, error)
-	CountProfileEventsByMAC(ctx context.Context, mac pqtype.Macaddr) (int64, error)
-	DeleteManualSignature(ctx context.Context, id int32) error
-	GetEndpoint(ctx context.Context, mac pqtype.Macaddr) (ProfilerEndpoint, error)
-	GetManualSignature(ctx context.Context, id int32) (ProfilerManualSignature, error)
-	GetProfileEventsByMAC(ctx context.Context, arg GetProfileEventsByMACParams) ([]ProfilerProfileEvent, error)
-	// === Manual Signatures ===
-	InsertManualSignature(ctx context.Context, arg InsertManualSignatureParams) (InsertManualSignatureRow, error)
 	// === Profile Events ===
 	InsertProfileEvent(ctx context.Context, arg InsertProfileEventParams) (InsertProfileEventRow, error)
-	LatestEndpointSeen(ctx context.Context) (interface{}, error)
-	LatestProfileEventTime(ctx context.Context) (interface{}, error)
-	LatestSignatureUpdate(ctx context.Context) (interface{}, error)
-	ListEnabledManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error)
-	ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ProfilerEndpoint, error)
-	ListManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error)
-	UpdateManualSignature(ctx context.Context, arg UpdateManualSignatureParams) error
+	ListProfileEvents(ctx context.Context, arg ListProfileEventsParams) ([]ProfilerProfileEvent, error)
+	CountProfileEventsByMAC(ctx context.Context, mac pqtype.Macaddr) (int64, error)
+
+	// === Profile Snapshots ===
+	InsertProfileSnapshot(ctx context.Context, arg InsertProfileSnapshotParams) (InsertProfileSnapshotRow, error)
+	CloseCurrentSnapshot(ctx context.Context, arg CloseCurrentSnapshotParams) error
+	TouchCurrentSnapshot(ctx context.Context, mac pqtype.Macaddr) error
+	GetCurrentSnapshot(ctx context.Context, mac pqtype.Macaddr) (ProfilerProfileSnapshot, error)
+	GetCachedCloudResponse(ctx context.Context, fpHash int32) (GetCachedCloudResponseRow, error)
+	UpdateSnapshotCloudResponse(ctx context.Context, arg UpdateSnapshotCloudResponseParams) error
+	ListProfileSnapshots(ctx context.Context, arg ListProfileSnapshotsParams) ([]ProfilerProfileSnapshot, error)
+	CountProfileSnapshots(ctx context.Context, mac pqtype.Macaddr) (int64, error)
+
 	// === Endpoints ===
 	UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error
+	TouchEndpoint(ctx context.Context, mac pqtype.Macaddr) error
+	GetEndpoint(ctx context.Context, mac pqtype.Macaddr) (ProfilerEndpoint, error)
+	ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ProfilerEndpoint, error)
+	CountEndpoints(ctx context.Context) (int64, error)
+	ClassifyEndpoint(ctx context.Context, arg ClassifyEndpointParams) error
+	DeleteEndpoint(ctx context.Context, mac pqtype.Macaddr) error
+	DeleteEndpointSnapshots(ctx context.Context, mac pqtype.Macaddr) error
+	DeleteEndpointEvents(ctx context.Context, mac pqtype.Macaddr) error
+
+	// === Manual Signatures ===
+	InsertManualSignature(ctx context.Context, arg InsertManualSignatureParams) (InsertManualSignatureRow, error)
+	UpdateManualSignature(ctx context.Context, arg UpdateManualSignatureParams) error
+	DeleteManualSignature(ctx context.Context, id int32) error
+	GetManualSignature(ctx context.Context, id int32) (ProfilerManualSignature, error)
+	ListManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error)
+	ListEnabledManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error)
+
+	// === Statistics ===
+	CountManualSignatures(ctx context.Context) (int64, error)
+	CountEnabledManualSignatures(ctx context.Context) (int64, error)
+	CountProfileEvents(ctx context.Context) (int64, error)
+	LatestProfileEventTime(ctx context.Context) (interface{}, error)
+	LatestEndpointSeen(ctx context.Context) (interface{}, error)
+	LatestSignatureUpdate(ctx context.Context) (interface{}, error)
 }
 
 var _ Querier = (*Queries)(nil)

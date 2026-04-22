@@ -6,3 +6,4 @@ import "log/slog"
 // See internal/httpapi/log.go for the full convention.
 
 func logPostgres() *slog.Logger { return slog.With("component", "postgres") }
+func logRedis() *slog.Logger    { return slog.With("component", "redis") }

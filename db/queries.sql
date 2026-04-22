@@ -1,29 +1,71 @@
--- === Profile Events ===
+-- === Profile Events (sparse log) ===
 
 -- name: InsertProfileEvent :one
 INSERT INTO profiler.profile_events (
-    mac, source, dhcp_fingerprint, dhcp_vendor, hostname, user_agent,
-    device_id, device_name, device_class, manufacturer, os_name, version,
-    score, raw_options, source_ip
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-RETURNING id, event_time;
+    mac, event_type, source, snapshot_id, notes
+) VALUES ($1, $2, $3, $4, $5)
+RETURNING id, occurred_at;
 
--- name: GetProfileEventsByMAC :many
+-- name: ListProfileEvents :many
 SELECT * FROM profiler.profile_events
 WHERE mac = $1
-ORDER BY event_time DESC
+ORDER BY occurred_at DESC
 LIMIT $2 OFFSET $3;
 
 -- name: CountProfileEventsByMAC :one
 SELECT count(*) FROM profiler.profile_events WHERE mac = $1;
+
+-- === Profile Snapshots (immutable states) ===
+
+-- name: InsertProfileSnapshot :one
+INSERT INTO profiler.profile_snapshots (
+    mac, dhcp_fingerprint, dhcp_vendor, fp_hash, source,
+    device_id, device_name, device_class, manufacturer, os_name, version, score,
+    raw_cloud_response
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+RETURNING id, first_seen_at;
+
+-- name: CloseCurrentSnapshot :exec
+UPDATE profiler.profile_snapshots
+SET is_current = false, last_seen_at = $2
+WHERE mac = $1 AND is_current = true;
+
+-- name: TouchCurrentSnapshot :exec
+UPDATE profiler.profile_snapshots
+SET last_seen_at = now()
+WHERE mac = $1 AND is_current = true;
+
+-- name: GetCurrentSnapshot :one
+SELECT * FROM profiler.profile_snapshots
+WHERE mac = $1 AND is_current = true
+LIMIT 1;
+
+-- name: GetCachedCloudResponse :one
+SELECT id, raw_cloud_response FROM profiler.profile_snapshots
+WHERE fp_hash = $1 AND raw_cloud_response IS NOT NULL
+LIMIT 1;
+
+-- name: UpdateSnapshotCloudResponse :exec
+UPDATE profiler.profile_snapshots
+SET raw_cloud_response = $2
+WHERE id = $1;
+
+-- name: ListProfileSnapshots :many
+SELECT * FROM profiler.profile_snapshots
+WHERE mac = $1
+ORDER BY first_seen_at DESC
+LIMIT $2 OFFSET $3;
+
+-- name: CountProfileSnapshots :one
+SELECT count(*) FROM profiler.profile_snapshots WHERE mac = $1;
 
 -- === Endpoints ===
 
 -- name: UpsertEndpoint :exec
 INSERT INTO profiler.endpoints (
     mac, device_id, device_name, device_class, manufacturer, os_name,
-    version, score, dhcp_fingerprint, dhcp_vendor, hostname, event_count, is_manual
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12)
+    version, score, dhcp_fingerprint, dhcp_vendor, fp_hash, hostname, event_count, is_manual
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13)
 ON CONFLICT (mac) DO UPDATE SET
     last_seen        = now(),
     device_id        = EXCLUDED.device_id,
@@ -35,9 +77,14 @@ ON CONFLICT (mac) DO UPDATE SET
     score            = EXCLUDED.score,
     dhcp_fingerprint = EXCLUDED.dhcp_fingerprint,
     dhcp_vendor      = EXCLUDED.dhcp_vendor,
+    fp_hash          = EXCLUDED.fp_hash,
     hostname         = EXCLUDED.hostname,
     event_count      = profiler.endpoints.event_count + 1,
     is_manual        = EXCLUDED.is_manual;
+
+-- name: TouchEndpoint :exec
+UPDATE profiler.endpoints SET last_seen = now(), event_count = event_count + 1
+WHERE mac = $1;
 
 -- name: GetEndpoint :one
 SELECT * FROM profiler.endpoints WHERE mac = $1;
@@ -56,6 +103,15 @@ UPDATE profiler.endpoints SET
     os_name = $5, version = $6, score = $7, is_manual = true,
     last_seen = now(), notes = $8
 WHERE mac = $1;
+
+-- name: DeleteEndpointSnapshots :exec
+DELETE FROM profiler.profile_snapshots WHERE mac = $1;
+
+-- name: DeleteEndpointEvents :exec
+DELETE FROM profiler.profile_events WHERE mac = $1;
+
+-- name: DeleteEndpoint :exec
+DELETE FROM profiler.endpoints WHERE mac = $1;
 
 -- === Manual Signatures ===
 
@@ -97,10 +153,11 @@ SELECT count(*) FROM profiler.manual_signatures WHERE enabled = true;
 SELECT count(*) FROM profiler.profile_events;
 
 -- name: LatestProfileEventTime :one
-SELECT COALESCE(max(event_time), '1970-01-01'::timestamptz) FROM profiler.profile_events;
+SELECT COALESCE(max(occurred_at), '1970-01-01'::timestamptz) FROM profiler.profile_events;
 
 -- name: LatestEndpointSeen :one
 SELECT COALESCE(max(last_seen), '1970-01-01'::timestamptz) FROM profiler.endpoints;
 
 -- name: LatestSignatureUpdate :one
 SELECT COALESCE(max(updated_at), max(created_at), '1970-01-01'::timestamptz) FROM profiler.manual_signatures;
+

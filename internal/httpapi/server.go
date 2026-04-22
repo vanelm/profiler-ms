@@ -24,6 +24,7 @@ import (
 // Add your service dependencies here and wire them in New().
 type API struct {
 	db       *store.PostgresStore
+	redis    *store.RedisStore // may be nil
 	eng      *engine.Engine
 	fbAPI    *fingerbank.APIClient
 	syncer   *fingerbank.Syncer
@@ -46,8 +47,8 @@ type setLogLevelRequest struct {
 //
 //	logHTTP().Debug("request received", "method", r.Method, "path", r.URL.Path)
 //	logHTTP().Warn("database unavailable", "error", err)
-func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer, notifier *grpcapi.Notifier, jwtSecret string) http.Handler {
-	api := &API{db: pgStore, eng: eng, fbAPI: fbAPI, syncer: syncer, notifier: notifier, logger: logger, level: level, appEnv: appEnv}
+func New(pgStore *store.PostgresStore, logger *log.Logger, enableDocs bool, appEnv string, level *slog.LevelVar, eng *engine.Engine, fbAPI *fingerbank.APIClient, syncer *fingerbank.Syncer, notifier *grpcapi.Notifier, jwtSecret string, redis *store.RedisStore) http.Handler {
+	api := &API{db: pgStore, redis: redis, eng: eng, fbAPI: fbAPI, syncer: syncer, notifier: notifier, logger: logger, level: level, appEnv: appEnv}
 
 	authEnabled := jwtSecret != ""
 

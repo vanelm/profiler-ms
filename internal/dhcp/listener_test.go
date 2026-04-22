@@ -17,11 +17,11 @@ func TestExtractSignals(t *testing.T) {
 		dhcpv4.WithHwAddr(mac),
 		dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		dhcpv4.WithOption(dhcpv4.OptParameterRequestList(
-			dhcpv4.OptionSubnetMask,           // 1
-			dhcpv4.OptionRouter,                // 3
-			dhcpv4.OptionDomainNameServer,      // 6
-			dhcpv4.OptionDomainName,            // 15
-			dhcpv4.GenericOptionCode(119),      // Domain Search
+			dhcpv4.OptionSubnetMask,       // 1
+			dhcpv4.OptionRouter,           // 3
+			dhcpv4.OptionDomainNameServer, // 6
+			dhcpv4.OptionDomainName,       // 15
+			dhcpv4.GenericOptionCode(119), // Domain Search
 		)),
 		dhcpv4.WithOption(dhcpv4.OptClassIdentifier("MSFT 5.0")),
 		dhcpv4.WithOption(dhcpv4.OptHostName("DESKTOP-ABC123")),
@@ -107,7 +107,7 @@ func TestEndToEndProfileFromPacket(t *testing.T) {
 	eng := engine.NewEngine(fpStore)
 
 	// Create listener without PG (queries=nil)
-	listener := NewListener(":0", eng, nil, nil, nil)
+	listener := NewListener(":0", eng, nil, nil, nil, nil, "proactive")
 	_ = listener
 
 	// Build packet

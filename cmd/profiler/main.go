@@ -156,11 +156,25 @@ func run() error {
 		slogger.Info("fingerbank cloud API enabled")
 	}
 
+	// Redis profile cache — optional
+	var redisStore *store.RedisStore
+	if cfg.RedisHost != "" {
+		rs, err := store.NewRedisStore(cfg.RedisHost, cfg.RedisPort, cfg.RedisPassword, cfg.RedisDB, cfg.RedisTTL)
+		if err != nil {
+			slogger.Warn("redis unavailable, running without cache", "error", err)
+		} else {
+			redisStore = rs
+			defer redisStore.Close()
+		}
+	} else {
+		slogger.Info("redis not configured — profile caching disabled")
+	}
+
 	// Context change notifier (pub/sub hub for gRPC WatchContextChanges)
 	notifier := grpcapi.NewNotifier()
 
 	// gRPC ContextProvider server
-	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier)
+	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier, redisStore, fbAPI)
 
 	// DHCP listener (passive collector)
 	if cfg.DHCPEnabled {
@@ -168,7 +182,7 @@ func run() error {
 		if pgStore != nil {
 			queries = pgStore.Queries
 		}
-		listener := dhcp.NewListener(cfg.DHCPListen, eng, queries, fbAPI, notifier)
+		listener := dhcp.NewListener(cfg.DHCPListen, eng, queries, fbAPI, notifier, redisStore, cfg.DHCPMode)
 		go func() {
 			if err := listener.Start(ctx); err != nil {
 				slogger.Error("dhcp listener error", "error", err)
@@ -179,7 +193,7 @@ func run() error {
 	jwtSecret := strings.TrimSpace(os.Getenv("URSA_JWT_SECRET"))
 
 	// Single port serves both HTTP/1.1 and gRPC via cmux.
-	httpHandler := httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier, jwtSecret)
+	httpHandler := httpapi.New(pgStore, logger, cfg.EnableDocs, cfg.AppEnv, level, eng, fbAPI, syncer, notifier, jwtSecret, redisStore)
 
 	// Create a shared TCP listener for HTTP + gRPC multiplexing.
 	lis, err := net.Listen("tcp", httpAddr)

@@ -24,6 +24,7 @@ type ProfilerEndpoint struct {
 	Score           sql.NullInt16  `json:"score"`
 	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
 	DhcpVendor      sql.NullString `json:"dhcp_vendor"`
+	FpHash          sql.NullInt32  `json:"fp_hash"`
 	Hostname        sql.NullString `json:"hostname"`
 	EventCount      int32          `json:"event_count"`
 	IsManual        bool           `json:"is_manual"`
@@ -48,22 +49,34 @@ type ProfilerManualSignature struct {
 	Enabled         bool           `json:"enabled"`
 }
 
+// ProfilerProfileEvent is a sparse audit log entry — one row per significant event.
 type ProfilerProfileEvent struct {
-	ID              int64                 `json:"id"`
-	Mac             pqtype.Macaddr        `json:"mac"`
-	EventTime       time.Time             `json:"event_time"`
-	Source          string                `json:"source"`
-	DhcpFingerprint sql.NullString        `json:"dhcp_fingerprint"`
-	DhcpVendor      sql.NullString        `json:"dhcp_vendor"`
-	Hostname        sql.NullString        `json:"hostname"`
-	UserAgent       sql.NullString        `json:"user_agent"`
-	DeviceID        sql.NullInt32         `json:"device_id"`
-	DeviceName      sql.NullString        `json:"device_name"`
-	DeviceClass     sql.NullString        `json:"device_class"`
-	Manufacturer    sql.NullString        `json:"manufacturer"`
-	OsName          sql.NullString        `json:"os_name"`
-	Version         sql.NullString        `json:"version"`
-	Score           sql.NullInt16         `json:"score"`
-	RawOptions      pqtype.NullRawMessage `json:"raw_options"`
-	SourceIp        pqtype.Inet           `json:"source_ip"`
+	ID         int64          `json:"id"`
+	Mac        pqtype.Macaddr `json:"mac"`
+	OccurredAt time.Time      `json:"occurred_at"`
+	EventType  string         `json:"event_type"`
+	Source     string         `json:"source"`
+	SnapshotID sql.NullInt64  `json:"snapshot_id"`
+	Notes      sql.NullString `json:"notes"`
+}
+
+// ProfilerProfileSnapshot is an immutable profile state record.
+type ProfilerProfileSnapshot struct {
+	ID               int64                 `json:"id"`
+	Mac              pqtype.Macaddr        `json:"mac"`
+	FirstSeenAt      time.Time             `json:"first_seen_at"`
+	LastSeenAt       time.Time             `json:"last_seen_at"`
+	DhcpFingerprint  sql.NullString        `json:"dhcp_fingerprint"`
+	DhcpVendor       sql.NullString        `json:"dhcp_vendor"`
+	FpHash           sql.NullInt32         `json:"fp_hash"`
+	Source           string                `json:"source"`
+	DeviceID         sql.NullInt32         `json:"device_id"`
+	DeviceName       sql.NullString        `json:"device_name"`
+	DeviceClass      sql.NullString        `json:"device_class"`
+	Manufacturer     sql.NullString        `json:"manufacturer"`
+	OsName           sql.NullString        `json:"os_name"`
+	Version          sql.NullString        `json:"version"`
+	Score            sql.NullInt16         `json:"score"`
+	RawCloudResponse pqtype.NullRawMessage `json:"raw_cloud_response"`
+	IsCurrent        bool                  `json:"is_current"`
 }

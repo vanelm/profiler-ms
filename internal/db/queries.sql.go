@@ -13,13 +13,466 @@ import (
 	"github.com/sqlc-dev/pqtype"
 )
 
+// ─── Profile Events ───────────────────────────────────────────────────────────
+
+const insertProfileEvent = `-- name: InsertProfileEvent :one
+INSERT INTO profiler.profile_events (
+    mac, event_type, source, snapshot_id, notes
+) VALUES ($1, $2, $3, $4, $5)
+RETURNING id, occurred_at`
+
+type InsertProfileEventParams struct {
+	Mac        pqtype.Macaddr `json:"mac"`
+	EventType  string         `json:"event_type"`
+	Source     string         `json:"source"`
+	SnapshotID sql.NullInt64  `json:"snapshot_id"`
+	Notes      sql.NullString `json:"notes"`
+}
+
+type InsertProfileEventRow struct {
+	ID         int64     `json:"id"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+// === Profile Events ===
+func (q *Queries) InsertProfileEvent(ctx context.Context, arg InsertProfileEventParams) (InsertProfileEventRow, error) {
+	row := q.db.QueryRowContext(ctx, insertProfileEvent,
+		arg.Mac,
+		arg.EventType,
+		arg.Source,
+		arg.SnapshotID,
+		arg.Notes,
+	)
+	var i InsertProfileEventRow
+	err := row.Scan(&i.ID, &i.OccurredAt)
+	return i, err
+}
+
+const listProfileEvents = `-- name: ListProfileEvents :many
+SELECT id, mac, occurred_at, event_type, source, snapshot_id, notes FROM profiler.profile_events
+WHERE mac = $1
+ORDER BY occurred_at DESC
+LIMIT $2 OFFSET $3`
+
+type ListProfileEventsParams struct {
+	Mac    pqtype.Macaddr `json:"mac"`
+	Limit  int32          `json:"limit"`
+	Offset int32          `json:"offset"`
+}
+
+func (q *Queries) ListProfileEvents(ctx context.Context, arg ListProfileEventsParams) ([]ProfilerProfileEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileEvents, arg.Mac, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfilerProfileEvent
+	for rows.Next() {
+		var i ProfilerProfileEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.Mac,
+			&i.OccurredAt,
+			&i.EventType,
+			&i.Source,
+			&i.SnapshotID,
+			&i.Notes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countProfileEventsByMAC = `-- name: CountProfileEventsByMAC :one
+SELECT count(*) FROM profiler.profile_events WHERE mac = $1`
+
+func (q *Queries) CountProfileEventsByMAC(ctx context.Context, mac pqtype.Macaddr) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileEventsByMAC, mac)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+// ─── Profile Snapshots ────────────────────────────────────────────────────────
+
+const insertProfileSnapshot = `-- name: InsertProfileSnapshot :one
+INSERT INTO profiler.profile_snapshots (
+    mac, dhcp_fingerprint, dhcp_vendor, fp_hash, source,
+    device_id, device_name, device_class, manufacturer, os_name, version, score,
+    raw_cloud_response
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+RETURNING id, first_seen_at`
+
+type InsertProfileSnapshotParams struct {
+	Mac              pqtype.Macaddr        `json:"mac"`
+	DhcpFingerprint  sql.NullString        `json:"dhcp_fingerprint"`
+	DhcpVendor       sql.NullString        `json:"dhcp_vendor"`
+	FpHash           sql.NullInt32         `json:"fp_hash"`
+	Source           string                `json:"source"`
+	DeviceID         sql.NullInt32         `json:"device_id"`
+	DeviceName       sql.NullString        `json:"device_name"`
+	DeviceClass      sql.NullString        `json:"device_class"`
+	Manufacturer     sql.NullString        `json:"manufacturer"`
+	OsName           sql.NullString        `json:"os_name"`
+	Version          sql.NullString        `json:"version"`
+	Score            sql.NullInt16         `json:"score"`
+	RawCloudResponse pqtype.NullRawMessage `json:"raw_cloud_response"`
+}
+
+type InsertProfileSnapshotRow struct {
+	ID          int64     `json:"id"`
+	FirstSeenAt time.Time `json:"first_seen_at"`
+}
+
+// === Profile Snapshots ===
+func (q *Queries) InsertProfileSnapshot(ctx context.Context, arg InsertProfileSnapshotParams) (InsertProfileSnapshotRow, error) {
+	row := q.db.QueryRowContext(ctx, insertProfileSnapshot,
+		arg.Mac,
+		arg.DhcpFingerprint,
+		arg.DhcpVendor,
+		arg.FpHash,
+		arg.Source,
+		arg.DeviceID,
+		arg.DeviceName,
+		arg.DeviceClass,
+		arg.Manufacturer,
+		arg.OsName,
+		arg.Version,
+		arg.Score,
+		arg.RawCloudResponse,
+	)
+	var i InsertProfileSnapshotRow
+	err := row.Scan(&i.ID, &i.FirstSeenAt)
+	return i, err
+}
+
+const closeCurrentSnapshot = `-- name: CloseCurrentSnapshot :exec
+UPDATE profiler.profile_snapshots
+SET is_current = false, last_seen_at = $2
+WHERE mac = $1 AND is_current = true`
+
+type CloseCurrentSnapshotParams struct {
+	Mac        pqtype.Macaddr `json:"mac"`
+	LastSeenAt time.Time      `json:"last_seen_at"`
+}
+
+func (q *Queries) CloseCurrentSnapshot(ctx context.Context, arg CloseCurrentSnapshotParams) error {
+	_, err := q.db.ExecContext(ctx, closeCurrentSnapshot, arg.Mac, arg.LastSeenAt)
+	return err
+}
+
+const touchCurrentSnapshot = `-- name: TouchCurrentSnapshot :exec
+UPDATE profiler.profile_snapshots
+SET last_seen_at = now()
+WHERE mac = $1 AND is_current = true`
+
+func (q *Queries) TouchCurrentSnapshot(ctx context.Context, mac pqtype.Macaddr) error {
+	_, err := q.db.ExecContext(ctx, touchCurrentSnapshot, mac)
+	return err
+}
+
+const getCurrentSnapshot = `-- name: GetCurrentSnapshot :one
+SELECT id, mac, first_seen_at, last_seen_at, dhcp_fingerprint, dhcp_vendor, fp_hash,
+       source, device_id, device_name, device_class, manufacturer, os_name, version,
+       score, raw_cloud_response, is_current
+FROM profiler.profile_snapshots
+WHERE mac = $1 AND is_current = true
+LIMIT 1`
+
+func (q *Queries) GetCurrentSnapshot(ctx context.Context, mac pqtype.Macaddr) (ProfilerProfileSnapshot, error) {
+	row := q.db.QueryRowContext(ctx, getCurrentSnapshot, mac)
+	var i ProfilerProfileSnapshot
+	err := row.Scan(
+		&i.ID,
+		&i.Mac,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
+		&i.DhcpFingerprint,
+		&i.DhcpVendor,
+		&i.FpHash,
+		&i.Source,
+		&i.DeviceID,
+		&i.DeviceName,
+		&i.DeviceClass,
+		&i.Manufacturer,
+		&i.OsName,
+		&i.Version,
+		&i.Score,
+		&i.RawCloudResponse,
+		&i.IsCurrent,
+	)
+	return i, err
+}
+
+const getCachedCloudResponse = `-- name: GetCachedCloudResponse :one
+SELECT id, raw_cloud_response FROM profiler.profile_snapshots
+WHERE fp_hash = $1 AND raw_cloud_response IS NOT NULL
+LIMIT 1`
+
+type GetCachedCloudResponseRow struct {
+	ID               int64                 `json:"id"`
+	RawCloudResponse pqtype.NullRawMessage `json:"raw_cloud_response"`
+}
+
+func (q *Queries) GetCachedCloudResponse(ctx context.Context, fpHash int32) (GetCachedCloudResponseRow, error) {
+	row := q.db.QueryRowContext(ctx, getCachedCloudResponse, fpHash)
+	var i GetCachedCloudResponseRow
+	err := row.Scan(&i.ID, &i.RawCloudResponse)
+	return i, err
+}
+
+const updateSnapshotCloudResponse = `-- name: UpdateSnapshotCloudResponse :exec
+UPDATE profiler.profile_snapshots
+SET raw_cloud_response = $2
+WHERE id = $1`
+
+type UpdateSnapshotCloudResponseParams struct {
+	ID               int64                 `json:"id"`
+	RawCloudResponse pqtype.NullRawMessage `json:"raw_cloud_response"`
+}
+
+func (q *Queries) UpdateSnapshotCloudResponse(ctx context.Context, arg UpdateSnapshotCloudResponseParams) error {
+	_, err := q.db.ExecContext(ctx, updateSnapshotCloudResponse, arg.ID, arg.RawCloudResponse)
+	return err
+}
+
+const listProfileSnapshots = `-- name: ListProfileSnapshots :many
+SELECT id, mac, first_seen_at, last_seen_at, dhcp_fingerprint, dhcp_vendor, fp_hash,
+       source, device_id, device_name, device_class, manufacturer, os_name, version,
+       score, raw_cloud_response, is_current
+FROM profiler.profile_snapshots
+WHERE mac = $1
+ORDER BY first_seen_at DESC
+LIMIT $2 OFFSET $3`
+
+type ListProfileSnapshotsParams struct {
+	Mac    pqtype.Macaddr `json:"mac"`
+	Limit  int32          `json:"limit"`
+	Offset int32          `json:"offset"`
+}
+
+func (q *Queries) ListProfileSnapshots(ctx context.Context, arg ListProfileSnapshotsParams) ([]ProfilerProfileSnapshot, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileSnapshots, arg.Mac, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfilerProfileSnapshot
+	for rows.Next() {
+		var i ProfilerProfileSnapshot
+		if err := rows.Scan(
+			&i.ID,
+			&i.Mac,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.DhcpFingerprint,
+			&i.DhcpVendor,
+			&i.FpHash,
+			&i.Source,
+			&i.DeviceID,
+			&i.DeviceName,
+			&i.DeviceClass,
+			&i.Manufacturer,
+			&i.OsName,
+			&i.Version,
+			&i.Score,
+			&i.RawCloudResponse,
+			&i.IsCurrent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countProfileSnapshots = `-- name: CountProfileSnapshots :one
+SELECT count(*) FROM profiler.profile_snapshots WHERE mac = $1`
+
+func (q *Queries) CountProfileSnapshots(ctx context.Context, mac pqtype.Macaddr) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileSnapshots, mac)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+// ─── Endpoints ────────────────────────────────────────────────────────────────
+
+const upsertEndpoint = `-- name: UpsertEndpoint :exec
+INSERT INTO profiler.endpoints (
+    mac, device_id, device_name, device_class, manufacturer, os_name,
+    version, score, dhcp_fingerprint, dhcp_vendor, fp_hash, hostname, event_count, is_manual
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13)
+ON CONFLICT (mac) DO UPDATE SET
+    last_seen        = now(),
+    device_id        = EXCLUDED.device_id,
+    device_name      = EXCLUDED.device_name,
+    device_class     = EXCLUDED.device_class,
+    manufacturer     = EXCLUDED.manufacturer,
+    os_name          = EXCLUDED.os_name,
+    version          = EXCLUDED.version,
+    score            = EXCLUDED.score,
+    dhcp_fingerprint = EXCLUDED.dhcp_fingerprint,
+    dhcp_vendor      = EXCLUDED.dhcp_vendor,
+    fp_hash          = EXCLUDED.fp_hash,
+    hostname         = EXCLUDED.hostname,
+    event_count      = profiler.endpoints.event_count + 1,
+    is_manual        = EXCLUDED.is_manual`
+
+type UpsertEndpointParams struct {
+	Mac             pqtype.Macaddr `json:"mac"`
+	DeviceID        sql.NullInt32  `json:"device_id"`
+	DeviceName      sql.NullString `json:"device_name"`
+	DeviceClass     sql.NullString `json:"device_class"`
+	Manufacturer    sql.NullString `json:"manufacturer"`
+	OsName          sql.NullString `json:"os_name"`
+	Version         sql.NullString `json:"version"`
+	Score           sql.NullInt16  `json:"score"`
+	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
+	DhcpVendor      sql.NullString `json:"dhcp_vendor"`
+	FpHash          sql.NullInt32  `json:"fp_hash"`
+	Hostname        sql.NullString `json:"hostname"`
+	IsManual        bool           `json:"is_manual"`
+}
+
+// === Endpoints ===
+func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
+	_, err := q.db.ExecContext(ctx, upsertEndpoint,
+		arg.Mac,
+		arg.DeviceID,
+		arg.DeviceName,
+		arg.DeviceClass,
+		arg.Manufacturer,
+		arg.OsName,
+		arg.Version,
+		arg.Score,
+		arg.DhcpFingerprint,
+		arg.DhcpVendor,
+		arg.FpHash,
+		arg.Hostname,
+		arg.IsManual,
+	)
+	return err
+}
+
+const touchEndpoint = `-- name: TouchEndpoint :exec
+UPDATE profiler.endpoints SET last_seen = now(), event_count = event_count + 1
+WHERE mac = $1`
+
+func (q *Queries) TouchEndpoint(ctx context.Context, mac pqtype.Macaddr) error {
+	_, err := q.db.ExecContext(ctx, touchEndpoint, mac)
+	return err
+}
+
+const getEndpoint = `-- name: GetEndpoint :one
+SELECT mac, first_seen, last_seen, device_id, device_name, device_class, manufacturer, os_name, version, score, dhcp_fingerprint, dhcp_vendor, fp_hash, hostname, event_count, is_manual, notes FROM profiler.endpoints WHERE mac = $1`
+
+func (q *Queries) GetEndpoint(ctx context.Context, mac pqtype.Macaddr) (ProfilerEndpoint, error) {
+	row := q.db.QueryRowContext(ctx, getEndpoint, mac)
+	var i ProfilerEndpoint
+	err := row.Scan(
+		&i.Mac,
+		&i.FirstSeen,
+		&i.LastSeen,
+		&i.DeviceID,
+		&i.DeviceName,
+		&i.DeviceClass,
+		&i.Manufacturer,
+		&i.OsName,
+		&i.Version,
+		&i.Score,
+		&i.DhcpFingerprint,
+		&i.DhcpVendor,
+		&i.FpHash,
+		&i.Hostname,
+		&i.EventCount,
+		&i.IsManual,
+		&i.Notes,
+	)
+	return i, err
+}
+
+const listEndpoints = `-- name: ListEndpoints :many
+SELECT mac, first_seen, last_seen, device_id, device_name, device_class, manufacturer, os_name, version, score, dhcp_fingerprint, dhcp_vendor, fp_hash, hostname, event_count, is_manual, notes FROM profiler.endpoints
+ORDER BY last_seen DESC
+LIMIT $1 OFFSET $2`
+
+type ListEndpointsParams struct {
+	Limit  int32 `json:"limit"`
+	Offset int32 `json:"offset"`
+}
+
+func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ProfilerEndpoint, error) {
+	rows, err := q.db.QueryContext(ctx, listEndpoints, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfilerEndpoint
+	for rows.Next() {
+		var i ProfilerEndpoint
+		if err := rows.Scan(
+			&i.Mac,
+			&i.FirstSeen,
+			&i.LastSeen,
+			&i.DeviceID,
+			&i.DeviceName,
+			&i.DeviceClass,
+			&i.Manufacturer,
+			&i.OsName,
+			&i.Version,
+			&i.Score,
+			&i.DhcpFingerprint,
+			&i.DhcpVendor,
+			&i.FpHash,
+			&i.Hostname,
+			&i.EventCount,
+			&i.IsManual,
+			&i.Notes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countEndpoints = `-- name: CountEndpoints :one
+SELECT count(*) FROM profiler.endpoints`
+
+func (q *Queries) CountEndpoints(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEndpoints)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const classifyEndpoint = `-- name: ClassifyEndpoint :exec
 UPDATE profiler.endpoints SET
     device_name = $2, device_class = $3, manufacturer = $4,
     os_name = $5, version = $6, score = $7, is_manual = true,
     last_seen = now(), notes = $8
-WHERE mac = $1
-`
+WHERE mac = $1`
 
 type ClassifyEndpointParams struct {
 	Mac          pqtype.Macaddr `json:"mac"`
@@ -46,180 +499,31 @@ func (q *Queries) ClassifyEndpoint(ctx context.Context, arg ClassifyEndpointPara
 	return err
 }
 
-const countEnabledManualSignatures = `-- name: CountEnabledManualSignatures :one
-SELECT count(*) FROM profiler.manual_signatures WHERE enabled = true
-`
+const deleteEndpointSnapshots = `-- name: DeleteEndpointSnapshots :exec
+DELETE FROM profiler.profile_snapshots WHERE mac = $1`
 
-func (q *Queries) CountEnabledManualSignatures(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countEnabledManualSignatures)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countEndpoints = `-- name: CountEndpoints :one
-SELECT count(*) FROM profiler.endpoints
-`
-
-func (q *Queries) CountEndpoints(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countEndpoints)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countManualSignatures = `-- name: CountManualSignatures :one
-
-SELECT count(*) FROM profiler.manual_signatures
-`
-
-// === Statistics ===
-func (q *Queries) CountManualSignatures(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countManualSignatures)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countProfileEvents = `-- name: CountProfileEvents :one
-SELECT count(*) FROM profiler.profile_events
-`
-
-func (q *Queries) CountProfileEvents(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countProfileEvents)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countProfileEventsByMAC = `-- name: CountProfileEventsByMAC :one
-SELECT count(*) FROM profiler.profile_events WHERE mac = $1
-`
-
-func (q *Queries) CountProfileEventsByMAC(ctx context.Context, mac pqtype.Macaddr) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countProfileEventsByMAC, mac)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const deleteManualSignature = `-- name: DeleteManualSignature :exec
-DELETE FROM profiler.manual_signatures WHERE id = $1
-`
-
-func (q *Queries) DeleteManualSignature(ctx context.Context, id int32) error {
-	_, err := q.db.ExecContext(ctx, deleteManualSignature, id)
+func (q *Queries) DeleteEndpointSnapshots(ctx context.Context, mac pqtype.Macaddr) error {
+	_, err := q.db.ExecContext(ctx, deleteEndpointSnapshots, mac)
 	return err
 }
 
-const getEndpoint = `-- name: GetEndpoint :one
-SELECT mac, first_seen, last_seen, device_id, device_name, device_class, manufacturer, os_name, version, score, dhcp_fingerprint, dhcp_vendor, hostname, event_count, is_manual, notes FROM profiler.endpoints WHERE mac = $1
-`
+const deleteEndpointEvents = `-- name: DeleteEndpointEvents :exec
+DELETE FROM profiler.profile_events WHERE mac = $1`
 
-func (q *Queries) GetEndpoint(ctx context.Context, mac pqtype.Macaddr) (ProfilerEndpoint, error) {
-	row := q.db.QueryRowContext(ctx, getEndpoint, mac)
-	var i ProfilerEndpoint
-	err := row.Scan(
-		&i.Mac,
-		&i.FirstSeen,
-		&i.LastSeen,
-		&i.DeviceID,
-		&i.DeviceName,
-		&i.DeviceClass,
-		&i.Manufacturer,
-		&i.OsName,
-		&i.Version,
-		&i.Score,
-		&i.DhcpFingerprint,
-		&i.DhcpVendor,
-		&i.Hostname,
-		&i.EventCount,
-		&i.IsManual,
-		&i.Notes,
-	)
-	return i, err
+func (q *Queries) DeleteEndpointEvents(ctx context.Context, mac pqtype.Macaddr) error {
+	_, err := q.db.ExecContext(ctx, deleteEndpointEvents, mac)
+	return err
 }
 
-const getManualSignature = `-- name: GetManualSignature :one
-SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures WHERE id = $1
-`
+const deleteEndpoint = `-- name: DeleteEndpoint :exec
+DELETE FROM profiler.endpoints WHERE mac = $1`
 
-func (q *Queries) GetManualSignature(ctx context.Context, id int32) (ProfilerManualSignature, error) {
-	row := q.db.QueryRowContext(ctx, getManualSignature, id)
-	var i ProfilerManualSignature
-	err := row.Scan(
-		&i.ID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DhcpFingerprint,
-		&i.DhcpVendor,
-		&i.MacPrefix,
-		&i.HostnameRegex,
-		&i.DeviceName,
-		&i.DeviceClass,
-		&i.Manufacturer,
-		&i.OsName,
-		&i.Version,
-		&i.Score,
-		&i.Notes,
-		&i.Enabled,
-	)
-	return i, err
+func (q *Queries) DeleteEndpoint(ctx context.Context, mac pqtype.Macaddr) error {
+	_, err := q.db.ExecContext(ctx, deleteEndpoint, mac)
+	return err
 }
 
-const getProfileEventsByMAC = `-- name: GetProfileEventsByMAC :many
-SELECT id, mac, event_time, source, dhcp_fingerprint, dhcp_vendor, hostname, user_agent, device_id, device_name, device_class, manufacturer, os_name, version, score, raw_options, source_ip FROM profiler.profile_events
-WHERE mac = $1
-ORDER BY event_time DESC
-LIMIT $2 OFFSET $3
-`
-
-type GetProfileEventsByMACParams struct {
-	Mac    pqtype.Macaddr `json:"mac"`
-	Limit  int32          `json:"limit"`
-	Offset int32          `json:"offset"`
-}
-
-func (q *Queries) GetProfileEventsByMAC(ctx context.Context, arg GetProfileEventsByMACParams) ([]ProfilerProfileEvent, error) {
-	rows, err := q.db.QueryContext(ctx, getProfileEventsByMAC, arg.Mac, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfilerProfileEvent
-	for rows.Next() {
-		var i ProfilerProfileEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.Mac,
-			&i.EventTime,
-			&i.Source,
-			&i.DhcpFingerprint,
-			&i.DhcpVendor,
-			&i.Hostname,
-			&i.UserAgent,
-			&i.DeviceID,
-			&i.DeviceName,
-			&i.DeviceClass,
-			&i.Manufacturer,
-			&i.OsName,
-			&i.Version,
-			&i.Score,
-			&i.RawOptions,
-			&i.SourceIp,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
+// ─── Manual Signatures ────────────────────────────────────────────────────────
 
 const insertManualSignature = `-- name: InsertManualSignature :one
 
@@ -227,8 +531,7 @@ INSERT INTO profiler.manual_signatures (
     dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex,
     device_name, device_class, manufacturer, os_name, version, score, notes, enabled
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-RETURNING id, created_at
-`
+RETURNING id, created_at`
 
 type InsertManualSignatureParams struct {
 	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
@@ -271,193 +574,84 @@ func (q *Queries) InsertManualSignature(ctx context.Context, arg InsertManualSig
 	return i, err
 }
 
-const insertProfileEvent = `-- name: InsertProfileEvent :one
+const updateManualSignature = `-- name: UpdateManualSignature :exec
+UPDATE profiler.manual_signatures SET
+    dhcp_fingerprint = $2, dhcp_vendor = $3, mac_prefix = $4, hostname_regex = $5,
+    device_name = $6, device_class = $7, manufacturer = $8, os_name = $9,
+    version = $10, score = $11, notes = $12, enabled = $13, updated_at = now()
+WHERE id = $1`
 
-INSERT INTO profiler.profile_events (
-    mac, source, dhcp_fingerprint, dhcp_vendor, hostname, user_agent,
-    device_id, device_name, device_class, manufacturer, os_name, version,
-    score, raw_options, source_ip
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-RETURNING id, event_time
-`
-
-type InsertProfileEventParams struct {
-	Mac             pqtype.Macaddr        `json:"mac"`
-	Source          string                `json:"source"`
-	DhcpFingerprint sql.NullString        `json:"dhcp_fingerprint"`
-	DhcpVendor      sql.NullString        `json:"dhcp_vendor"`
-	Hostname        sql.NullString        `json:"hostname"`
-	UserAgent       sql.NullString        `json:"user_agent"`
-	DeviceID        sql.NullInt32         `json:"device_id"`
-	DeviceName      sql.NullString        `json:"device_name"`
-	DeviceClass     sql.NullString        `json:"device_class"`
-	Manufacturer    sql.NullString        `json:"manufacturer"`
-	OsName          sql.NullString        `json:"os_name"`
-	Version         sql.NullString        `json:"version"`
-	Score           sql.NullInt16         `json:"score"`
-	RawOptions      pqtype.NullRawMessage `json:"raw_options"`
-	SourceIp        pqtype.Inet           `json:"source_ip"`
+type UpdateManualSignatureParams struct {
+	ID              int32          `json:"id"`
+	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
+	DhcpVendor      sql.NullString `json:"dhcp_vendor"`
+	MacPrefix       sql.NullString `json:"mac_prefix"`
+	HostnameRegex   sql.NullString `json:"hostname_regex"`
+	DeviceName      string         `json:"device_name"`
+	DeviceClass     string         `json:"device_class"`
+	Manufacturer    sql.NullString `json:"manufacturer"`
+	OsName          sql.NullString `json:"os_name"`
+	Version         sql.NullString `json:"version"`
+	Score           int16          `json:"score"`
+	Notes           sql.NullString `json:"notes"`
+	Enabled         bool           `json:"enabled"`
 }
 
-type InsertProfileEventRow struct {
-	ID        int64     `json:"id"`
-	EventTime time.Time `json:"event_time"`
-}
-
-// === Profile Events ===
-func (q *Queries) InsertProfileEvent(ctx context.Context, arg InsertProfileEventParams) (InsertProfileEventRow, error) {
-	row := q.db.QueryRowContext(ctx, insertProfileEvent,
-		arg.Mac,
-		arg.Source,
+func (q *Queries) UpdateManualSignature(ctx context.Context, arg UpdateManualSignatureParams) error {
+	_, err := q.db.ExecContext(ctx, updateManualSignature,
+		arg.ID,
 		arg.DhcpFingerprint,
 		arg.DhcpVendor,
-		arg.Hostname,
-		arg.UserAgent,
-		arg.DeviceID,
+		arg.MacPrefix,
+		arg.HostnameRegex,
 		arg.DeviceName,
 		arg.DeviceClass,
 		arg.Manufacturer,
 		arg.OsName,
 		arg.Version,
 		arg.Score,
-		arg.RawOptions,
-		arg.SourceIp,
+		arg.Notes,
+		arg.Enabled,
 	)
-	var i InsertProfileEventRow
-	err := row.Scan(&i.ID, &i.EventTime)
+	return err
+}
+
+const deleteManualSignature = `-- name: DeleteManualSignature :exec
+DELETE FROM profiler.manual_signatures WHERE id = $1`
+
+func (q *Queries) DeleteManualSignature(ctx context.Context, id int32) error {
+	_, err := q.db.ExecContext(ctx, deleteManualSignature, id)
+	return err
+}
+
+const getManualSignature = `-- name: GetManualSignature :one
+SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures WHERE id = $1`
+
+func (q *Queries) GetManualSignature(ctx context.Context, id int32) (ProfilerManualSignature, error) {
+	row := q.db.QueryRowContext(ctx, getManualSignature, id)
+	var i ProfilerManualSignature
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DhcpFingerprint,
+		&i.DhcpVendor,
+		&i.MacPrefix,
+		&i.HostnameRegex,
+		&i.DeviceName,
+		&i.DeviceClass,
+		&i.Manufacturer,
+		&i.OsName,
+		&i.Version,
+		&i.Score,
+		&i.Notes,
+		&i.Enabled,
+	)
 	return i, err
 }
 
-const latestEndpointSeen = `-- name: LatestEndpointSeen :one
-SELECT COALESCE(max(last_seen), '1970-01-01'::timestamptz) FROM profiler.endpoints
-`
-
-func (q *Queries) LatestEndpointSeen(ctx context.Context) (interface{}, error) {
-	row := q.db.QueryRowContext(ctx, latestEndpointSeen)
-	var coalesce interface{}
-	err := row.Scan(&coalesce)
-	return coalesce, err
-}
-
-const latestProfileEventTime = `-- name: LatestProfileEventTime :one
-SELECT COALESCE(max(event_time), '1970-01-01'::timestamptz) FROM profiler.profile_events
-`
-
-func (q *Queries) LatestProfileEventTime(ctx context.Context) (interface{}, error) {
-	row := q.db.QueryRowContext(ctx, latestProfileEventTime)
-	var coalesce interface{}
-	err := row.Scan(&coalesce)
-	return coalesce, err
-}
-
-const latestSignatureUpdate = `-- name: LatestSignatureUpdate :one
-SELECT COALESCE(max(updated_at), max(created_at), '1970-01-01'::timestamptz) FROM profiler.manual_signatures
-`
-
-func (q *Queries) LatestSignatureUpdate(ctx context.Context) (interface{}, error) {
-	row := q.db.QueryRowContext(ctx, latestSignatureUpdate)
-	var coalesce interface{}
-	err := row.Scan(&coalesce)
-	return coalesce, err
-}
-
-const listEnabledManualSignatures = `-- name: ListEnabledManualSignatures :many
-SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures WHERE enabled = true ORDER BY id
-`
-
-func (q *Queries) ListEnabledManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error) {
-	rows, err := q.db.QueryContext(ctx, listEnabledManualSignatures)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfilerManualSignature
-	for rows.Next() {
-		var i ProfilerManualSignature
-		if err := rows.Scan(
-			&i.ID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DhcpFingerprint,
-			&i.DhcpVendor,
-			&i.MacPrefix,
-			&i.HostnameRegex,
-			&i.DeviceName,
-			&i.DeviceClass,
-			&i.Manufacturer,
-			&i.OsName,
-			&i.Version,
-			&i.Score,
-			&i.Notes,
-			&i.Enabled,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listEndpoints = `-- name: ListEndpoints :many
-SELECT mac, first_seen, last_seen, device_id, device_name, device_class, manufacturer, os_name, version, score, dhcp_fingerprint, dhcp_vendor, hostname, event_count, is_manual, notes FROM profiler.endpoints
-ORDER BY last_seen DESC
-LIMIT $1 OFFSET $2
-`
-
-type ListEndpointsParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
-}
-
-func (q *Queries) ListEndpoints(ctx context.Context, arg ListEndpointsParams) ([]ProfilerEndpoint, error) {
-	rows, err := q.db.QueryContext(ctx, listEndpoints, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProfilerEndpoint
-	for rows.Next() {
-		var i ProfilerEndpoint
-		if err := rows.Scan(
-			&i.Mac,
-			&i.FirstSeen,
-			&i.LastSeen,
-			&i.DeviceID,
-			&i.DeviceName,
-			&i.DeviceClass,
-			&i.Manufacturer,
-			&i.OsName,
-			&i.Version,
-			&i.Score,
-			&i.DhcpFingerprint,
-			&i.DhcpVendor,
-			&i.Hostname,
-			&i.EventCount,
-			&i.IsManual,
-			&i.Notes,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listManualSignatures = `-- name: ListManualSignatures :many
-SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures ORDER BY id
-`
+SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures ORDER BY id`
 
 func (q *Queries) ListManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error) {
 	rows, err := q.db.QueryContext(ctx, listManualSignatures)
@@ -498,101 +692,108 @@ func (q *Queries) ListManualSignatures(ctx context.Context) ([]ProfilerManualSig
 	return items, nil
 }
 
-const updateManualSignature = `-- name: UpdateManualSignature :exec
-UPDATE profiler.manual_signatures SET
-    dhcp_fingerprint = $2, dhcp_vendor = $3, mac_prefix = $4, hostname_regex = $5,
-    device_name = $6, device_class = $7, manufacturer = $8, os_name = $9,
-    version = $10, score = $11, notes = $12, enabled = $13, updated_at = now()
-WHERE id = $1
-`
+const listEnabledManualSignatures = `-- name: ListEnabledManualSignatures :many
+SELECT id, created_at, updated_at, dhcp_fingerprint, dhcp_vendor, mac_prefix, hostname_regex, device_name, device_class, manufacturer, os_name, version, score, notes, enabled FROM profiler.manual_signatures WHERE enabled = true ORDER BY id`
 
-type UpdateManualSignatureParams struct {
-	ID              int32          `json:"id"`
-	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
-	DhcpVendor      sql.NullString `json:"dhcp_vendor"`
-	MacPrefix       sql.NullString `json:"mac_prefix"`
-	HostnameRegex   sql.NullString `json:"hostname_regex"`
-	DeviceName      string         `json:"device_name"`
-	DeviceClass     string         `json:"device_class"`
-	Manufacturer    sql.NullString `json:"manufacturer"`
-	OsName          sql.NullString `json:"os_name"`
-	Version         sql.NullString `json:"version"`
-	Score           int16          `json:"score"`
-	Notes           sql.NullString `json:"notes"`
-	Enabled         bool           `json:"enabled"`
+func (q *Queries) ListEnabledManualSignatures(ctx context.Context) ([]ProfilerManualSignature, error) {
+	rows, err := q.db.QueryContext(ctx, listEnabledManualSignatures)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfilerManualSignature
+	for rows.Next() {
+		var i ProfilerManualSignature
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DhcpFingerprint,
+			&i.DhcpVendor,
+			&i.MacPrefix,
+			&i.HostnameRegex,
+			&i.DeviceName,
+			&i.DeviceClass,
+			&i.Manufacturer,
+			&i.OsName,
+			&i.Version,
+			&i.Score,
+			&i.Notes,
+			&i.Enabled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-func (q *Queries) UpdateManualSignature(ctx context.Context, arg UpdateManualSignatureParams) error {
-	_, err := q.db.ExecContext(ctx, updateManualSignature,
-		arg.ID,
-		arg.DhcpFingerprint,
-		arg.DhcpVendor,
-		arg.MacPrefix,
-		arg.HostnameRegex,
-		arg.DeviceName,
-		arg.DeviceClass,
-		arg.Manufacturer,
-		arg.OsName,
-		arg.Version,
-		arg.Score,
-		arg.Notes,
-		arg.Enabled,
-	)
-	return err
+// ─── Statistics ───────────────────────────────────────────────────────────────
+
+const countManualSignatures = `-- name: CountManualSignatures :one
+
+SELECT count(*) FROM profiler.manual_signatures`
+
+// === Statistics ===
+func (q *Queries) CountManualSignatures(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countManualSignatures)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
-const upsertEndpoint = `-- name: UpsertEndpoint :exec
+const countEnabledManualSignatures = `-- name: CountEnabledManualSignatures :one
+SELECT count(*) FROM profiler.manual_signatures WHERE enabled = true`
 
-INSERT INTO profiler.endpoints (
-    mac, device_id, device_name, device_class, manufacturer, os_name,
-    version, score, dhcp_fingerprint, dhcp_vendor, hostname, event_count, is_manual
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12)
-ON CONFLICT (mac) DO UPDATE SET
-    last_seen        = now(),
-    device_id        = EXCLUDED.device_id,
-    device_name      = EXCLUDED.device_name,
-    device_class     = EXCLUDED.device_class,
-    manufacturer     = EXCLUDED.manufacturer,
-    os_name          = EXCLUDED.os_name,
-    version          = EXCLUDED.version,
-    score            = EXCLUDED.score,
-    dhcp_fingerprint = EXCLUDED.dhcp_fingerprint,
-    dhcp_vendor      = EXCLUDED.dhcp_vendor,
-    hostname         = EXCLUDED.hostname,
-    event_count      = profiler.endpoints.event_count + 1,
-    is_manual        = EXCLUDED.is_manual
-`
-
-type UpsertEndpointParams struct {
-	Mac             pqtype.Macaddr `json:"mac"`
-	DeviceID        sql.NullInt32  `json:"device_id"`
-	DeviceName      sql.NullString `json:"device_name"`
-	DeviceClass     sql.NullString `json:"device_class"`
-	Manufacturer    sql.NullString `json:"manufacturer"`
-	OsName          sql.NullString `json:"os_name"`
-	Version         sql.NullString `json:"version"`
-	Score           sql.NullInt16  `json:"score"`
-	DhcpFingerprint sql.NullString `json:"dhcp_fingerprint"`
-	DhcpVendor      sql.NullString `json:"dhcp_vendor"`
-	Hostname        sql.NullString `json:"hostname"`
-	IsManual        bool           `json:"is_manual"`
+func (q *Queries) CountEnabledManualSignatures(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEnabledManualSignatures)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
-// === Endpoints ===
-func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
-	_, err := q.db.ExecContext(ctx, upsertEndpoint,
-		arg.Mac,
-		arg.DeviceID,
-		arg.DeviceName,
-		arg.DeviceClass,
-		arg.Manufacturer,
-		arg.OsName,
-		arg.Version,
-		arg.Score,
-		arg.DhcpFingerprint,
-		arg.DhcpVendor,
-		arg.Hostname,
-		arg.IsManual,
-	)
-	return err
+const countProfileEvents = `-- name: CountProfileEvents :one
+SELECT count(*) FROM profiler.profile_events`
+
+func (q *Queries) CountProfileEvents(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileEvents)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const latestProfileEventTime = `-- name: LatestProfileEventTime :one
+SELECT COALESCE(max(occurred_at), '1970-01-01'::timestamptz) FROM profiler.profile_events`
+
+func (q *Queries) LatestProfileEventTime(ctx context.Context) (interface{}, error) {
+	row := q.db.QueryRowContext(ctx, latestProfileEventTime)
+	var coalesce interface{}
+	err := row.Scan(&coalesce)
+	return coalesce, err
+}
+
+const latestEndpointSeen = `-- name: LatestEndpointSeen :one
+SELECT COALESCE(max(last_seen), '1970-01-01'::timestamptz) FROM profiler.endpoints`
+
+func (q *Queries) LatestEndpointSeen(ctx context.Context) (interface{}, error) {
+	row := q.db.QueryRowContext(ctx, latestEndpointSeen)
+	var coalesce interface{}
+	err := row.Scan(&coalesce)
+	return coalesce, err
+}
+
+const latestSignatureUpdate = `-- name: LatestSignatureUpdate :one
+SELECT COALESCE(max(updated_at), max(created_at), '1970-01-01'::timestamptz) FROM profiler.manual_signatures`
+
+func (q *Queries) LatestSignatureUpdate(ctx context.Context) (interface{}, error) {
+	row := q.db.QueryRowContext(ctx, latestSignatureUpdate)
+	var coalesce interface{}
+	err := row.Scan(&coalesce)
+	return coalesce, err
 }

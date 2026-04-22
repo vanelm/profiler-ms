@@ -36,25 +36,27 @@ type MACVendor struct {
 // Combination is the core matching record that maps a set of fingerprinting
 // signals to a device. This is the primary lookup unit in the fingerprint DB.
 type Combination struct {
-	ID               int    `json:"id"`
-	DHCPFingerprintID int   `json:"dhcp_fingerprint_id,omitempty"`
-	DHCPVendorID     int    `json:"dhcp_vendor_id,omitempty"`
-	UserAgentID      int    `json:"user_agent_id,omitempty"`
-	MACVendorID      int    `json:"mac_vendor_id,omitempty"`
-	DeviceID         int    `json:"device_id"`
-	Score            int    `json:"score"`
-	Version          string `json:"version,omitempty"`
+	ID                int    `json:"id"`
+	DHCPFingerprintID int    `json:"dhcp_fingerprint_id,omitempty"`
+	DHCPVendorID      int    `json:"dhcp_vendor_id,omitempty"`
+	UserAgentID       int    `json:"user_agent_id,omitempty"`
+	MACVendorID       int    `json:"mac_vendor_id,omitempty"`
+	DeviceID          int    `json:"device_id"`
+	Score             int    `json:"score"`
+	Version           string `json:"version,omitempty"`
 }
 
 // ProfileRequest contains the signals collected for a single device to be profiled.
 type ProfileRequest struct {
-	MAC             net.HardwareAddr `json:"-"`
-	MACStr          string           `json:"mac"`
-	DHCPFingerprint string           `json:"dhcp_fingerprint"` // comma-separated option codes
-	DHCPVendor      string           `json:"dhcp_vendor"`
-	Hostname        string           `json:"hostname,omitempty"`
-	UserAgent       string           `json:"user_agent,omitempty"`
-	SourceIP        string           `json:"source_ip,omitempty"` // relay agent / giaddr
+	MAC net.HardwareAddr `json:"-"`
+	// MACStr MUST always be in canonical form "AA-BB-CC-DD-EE-FF" (uppercase, hyphen-separated).
+	// Use store.CanonicalMAC() to normalize any input before setting this field.
+	MACStr          string `json:"mac"`
+	DHCPFingerprint string `json:"dhcp_fingerprint"` // comma-separated option codes
+	DHCPVendor      string `json:"dhcp_vendor"`
+	Hostname        string `json:"hostname,omitempty"`
+	UserAgent       string `json:"user_agent,omitempty"`
+	SourceIP        string `json:"source_ip,omitempty"` // relay agent / giaddr
 }
 
 // MatchResult is the output of the profiling engine for a single device.
@@ -65,8 +67,8 @@ type MatchResult struct {
 	Manufacturer string `json:"manufacturer,omitempty"`
 	OSName       string `json:"os_name,omitempty"`
 	Version      string `json:"version,omitempty"`
-	Score        int    `json:"score"`          // 0-100 confidence
-	Source       string `json:"source"`         // "manual", "upstream", "api"
+	Score        int    `json:"score"`  // 0-100 confidence
+	Source       string `json:"source"` // "manual", "upstream", "api"
 }
 
 // ManualSignature is an admin-defined override that takes precedence over upstream DB entries.
@@ -74,7 +76,7 @@ type ManualSignature struct {
 	ID              int    `json:"id"`
 	DHCPFingerprint string `json:"dhcp_fingerprint,omitempty"`
 	DHCPVendor      string `json:"dhcp_vendor,omitempty"`
-	MACPrefix       string `json:"mac_prefix,omitempty"`    // OUI prefix
+	MACPrefix       string `json:"mac_prefix,omitempty"` // OUI prefix
 	HostnameRegex   string `json:"hostname_regex,omitempty"`
 	DeviceName      string `json:"device_name"`
 	DeviceClass     string `json:"device_class"`

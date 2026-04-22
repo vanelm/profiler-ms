@@ -19,6 +19,7 @@ import (
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
 	contextv1 "profiler/internal/shared/proto/context/v1"
+	"profiler/internal/store"
 )
 
 // --- Profile ---
@@ -70,7 +71,7 @@ func (api *API) handleProfilePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pr := engine.ProfileRequest{
-		MACStr:          req.MAC,
+		MACStr:          store.CanonicalMAC(req.MAC), // normalize to canonical AA-BB-CC-DD-EE-FF
 		DHCPFingerprint: req.DHCPFingerprint,
 		DHCPVendor:      req.DHCPVendor,
 		Hostname:        req.Hostname,
@@ -141,57 +142,71 @@ func (api *API) recordProfileEvent(req engine.ProfileRequest, result *engine.Mat
 		return
 	}
 
-	params := sqlcdb.InsertProfileEventParams{
-		Mac:             pqtype.Macaddr{Addr: mac, Valid: true},
-		Source:          "api",
+	pqMac := pqtype.Macaddr{Addr: mac, Valid: true}
+
+	// Create immutable snapshot first (so we can link the event to it).
+	var snapshotID sql.NullInt64
+	_ = api.db.Queries.CloseCurrentSnapshot(ctx, sqlcdb.CloseCurrentSnapshotParams{
+		Mac:        pqMac,
+		LastSeenAt: time.Now().UTC(),
+	})
+	snapParams := sqlcdb.InsertProfileSnapshotParams{
+		Mac:             pqMac,
 		DhcpFingerprint: nullStr(req.DHCPFingerprint),
 		DhcpVendor:      nullStr(req.DHCPVendor),
-		Hostname:        nullStr(req.Hostname),
-		UserAgent:       nullStr(req.UserAgent),
+		Source:          "api",
 	}
-
-	if sourceIP := r.Header.Get("X-Forwarded-For"); sourceIP != "" {
-		if ip := net.ParseIP(strings.Split(sourceIP, ",")[0]); ip != nil {
-			mask := net.CIDRMask(32, 32)
-			if ip.To4() == nil {
-				mask = net.CIDRMask(128, 128)
-			}
-			params.SourceIp = pqtype.Inet{IPNet: net.IPNet{IP: ip, Mask: mask}, Valid: true}
-		}
-	}
-
 	if result != nil {
-		params.DeviceID = sql.NullInt32{Int32: int32(result.DeviceID), Valid: true}
-		params.DeviceName = nullStr(result.DeviceName)
-		params.DeviceClass = nullStr(result.DeviceClass)
-		params.Manufacturer = nullStr(result.Manufacturer)
-		params.OsName = nullStr(result.OSName)
-		params.Version = nullStr(result.Version)
-		params.Score = sql.NullInt16{Int16: int16(result.Score), Valid: true}
+		snapParams.DeviceID = sql.NullInt32{Int32: int32(result.DeviceID), Valid: result.DeviceID != 0}
+		snapParams.DeviceName = nullStr(result.DeviceName)
+		snapParams.DeviceClass = nullStr(result.DeviceClass)
+		snapParams.Manufacturer = nullStr(result.Manufacturer)
+		snapParams.OsName = nullStr(result.OSName)
+		snapParams.Version = nullStr(result.Version)
+		snapParams.Score = sql.NullInt16{Int16: int16(result.Score), Valid: result.Score != 0}
+	}
+	if snap, err := api.db.Queries.InsertProfileSnapshot(ctx, snapParams); err != nil {
+		logHTTP().Warn("insert snapshot failed", "error", err)
+	} else {
+		snapshotID = sql.NullInt64{Int64: snap.ID, Valid: true}
 	}
 
-	if _, err := api.db.Queries.InsertProfileEvent(ctx, params); err != nil {
+	// Log sparse profile event.
+	if _, err := api.db.Queries.InsertProfileEvent(ctx, sqlcdb.InsertProfileEventParams{
+		Mac:        pqMac,
+		EventType:  "dhcp_learn",
+		Source:     "api",
+		SnapshotID: snapshotID,
+	}); err != nil {
 		logHTTP().Error("insert profile event failed", "error", err)
 		return
 	}
 
 	epParams := sqlcdb.UpsertEndpointParams{
-		Mac:             params.Mac,
-		DhcpFingerprint: params.DhcpFingerprint,
-		DhcpVendor:      params.DhcpVendor,
-		Hostname:        params.Hostname,
+		Mac:             pqMac,
+		DhcpFingerprint: nullStr(req.DHCPFingerprint),
+		DhcpVendor:      nullStr(req.DHCPVendor),
+		Hostname:        nullStr(req.Hostname),
 	}
 	if result != nil {
-		epParams.DeviceID = params.DeviceID
-		epParams.DeviceName = params.DeviceName
-		epParams.DeviceClass = params.DeviceClass
-		epParams.Manufacturer = params.Manufacturer
-		epParams.OsName = params.OsName
-		epParams.Version = params.Version
-		epParams.Score = params.Score
+		epParams.DeviceID = sql.NullInt32{Int32: int32(result.DeviceID), Valid: result.DeviceID != 0}
+		epParams.DeviceName = nullStr(result.DeviceName)
+		epParams.DeviceClass = nullStr(result.DeviceClass)
+		epParams.Manufacturer = nullStr(result.Manufacturer)
+		epParams.OsName = nullStr(result.OSName)
+		epParams.Version = nullStr(result.Version)
+		epParams.Score = sql.NullInt16{Int16: int16(result.Score), Valid: result.Score != 0}
 	}
 	if err := api.db.Queries.UpsertEndpoint(ctx, epParams); err != nil {
 		logHTTP().Error("upsert endpoint failed", "error", err)
+	}
+
+	// Update Redis cache
+	if api.redis != nil {
+		profile := buildCachedProfile(req.MACStr, req, result)
+		if e := api.redis.SetProfile(ctx, req.MACStr, profile, api.redis.TTL); e != nil {
+			logHTTP().Warn("redis set failed", "error", e)
+		}
 	}
 
 	// Notify gRPC subscribers about the context change
@@ -276,7 +291,7 @@ func (api *API) handleEndpointByMAC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mac := extractPathParam(r.URL.Path, "/api/v1/endpoints/")
+	mac := extractPathParam(r.URL.Path, "/endpoints/")
 	if mac == "" {
 		writeError(w, http.StatusBadRequest, "mac address required")
 		return
@@ -289,10 +304,24 @@ func (api *API) handleEndpointByMAC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check for /snapshots suffix
+	if strings.HasSuffix(mac, "/snapshots") {
+		mac = strings.TrimSuffix(mac, "/snapshots")
+		api.handleEndpointSnapshots(w, r, mac)
+		return
+	}
+
 	// Check for /classify suffix
 	if strings.HasSuffix(mac, "/classify") {
 		mac = strings.TrimSuffix(mac, "/classify")
 		api.handleEndpointClassify(w, r, mac)
+		return
+	}
+
+	// Check for /flush suffix
+	if strings.HasSuffix(mac, "/flush") {
+		mac = strings.TrimSuffix(mac, "/flush")
+		api.handleEndpointFlush(w, r, mac)
 		return
 	}
 
@@ -322,7 +351,7 @@ func (api *API) handleEndpointGet(w http.ResponseWriter, r *http.Request, macStr
 		return
 	}
 
-	writeJSON(w, http.StatusOK, ep)
+	writeJSON(w, http.StatusOK, endpointToResponse(ep))
 }
 
 // @Summary Get endpoint profiling history
@@ -353,7 +382,7 @@ func (api *API) handleEndpointHistory(w http.ResponseWriter, r *http.Request, ma
 		limit = 50
 	}
 
-	events, err := api.db.Queries.GetProfileEventsByMAC(r.Context(), sqlcdb.GetProfileEventsByMACParams{
+	events, err := api.db.Queries.ListProfileEvents(r.Context(), sqlcdb.ListProfileEventsParams{
 		Mac:   pqtype.Macaddr{Addr: hw, Valid: true},
 		Limit: int32(limit),
 	})
@@ -364,9 +393,13 @@ func (api *API) handleEndpointHistory(w http.ResponseWriter, r *http.Request, ma
 	}
 
 	count, _ := api.db.Queries.CountProfileEventsByMAC(r.Context(), pqtype.Macaddr{Addr: hw, Valid: true})
+	evResp := make([]profileEventResponse, len(events))
+	for i, ev := range events {
+		evResp[i] = eventToResponse(ev)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mac":    macStr,
-		"events": events,
+		"mac":    store.CanonicalMAC(macStr),
+		"events": evResp,
 		"total":  count,
 	})
 }
@@ -421,7 +454,83 @@ func (api *API) handleEndpointClassify(w http.ResponseWriter, r *http.Request, m
 		return
 	}
 
+	// Create snapshot for manual classification.
+	pqMac := pqtype.Macaddr{Addr: hw, Valid: true}
+	_ = api.db.Queries.CloseCurrentSnapshot(r.Context(), sqlcdb.CloseCurrentSnapshotParams{
+		Mac:        pqMac,
+		LastSeenAt: time.Now().UTC(),
+	})
+	var classifySnapID sql.NullInt64
+	if snap, err2 := api.db.Queries.InsertProfileSnapshot(r.Context(), sqlcdb.InsertProfileSnapshotParams{
+		Mac:         pqMac,
+		DeviceName:  sql.NullString{String: req.DeviceName, Valid: true},
+		DeviceClass: sql.NullString{String: req.DeviceClass, Valid: true},
+		Source:      "manual_classify",
+	}); err2 != nil {
+		logHTTP().Warn("insert classify snapshot failed", "error", err2)
+	} else {
+		classifySnapID = sql.NullInt64{Int64: snap.ID, Valid: true}
+	}
+	_, _ = api.db.Queries.InsertProfileEvent(r.Context(), sqlcdb.InsertProfileEventParams{
+		Mac:        pqMac,
+		EventType:  "manual_classify",
+		Source:     "api",
+		SnapshotID: classifySnapID,
+	})
+
+	// Invalidate Redis cache so next GetDeviceContext reads fresh data from PG
+	if api.redis != nil {
+		_ = api.redis.DeleteProfile(r.Context(), macStr)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{"message": "endpoint classified", "mac": macStr})
+}
+
+// handleEndpointFlush deletes all snapshots, events and the endpoint row for the given MAC,
+// and removes it from Redis. Used for dev/testing to get a clean slate.
+//
+// @Summary Flush endpoint history
+// @Description Deletes all profile snapshots, events and the endpoint record for a MAC. Also evicts Redis cache.
+// @Tags Endpoints
+// @Param mac path string true "MAC address"
+// @Success 200 {object} map[string]any
+// @Failure 400 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @Security BearerAuth
+// @Router /api/v1/endpoints/{mac}/flush [delete]
+func (api *API) handleEndpointFlush(w http.ResponseWriter, r *http.Request, macStr string) {
+	if r.Method != http.MethodDelete {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if api.db == nil {
+		writeError(w, http.StatusServiceUnavailable, "database not available")
+		return
+	}
+
+	hw, err := net.ParseMAC(macStr)
+	if err != nil {
+		// Try normalizing hyphens to colons for net.ParseMAC
+		hw, err = net.ParseMAC(strings.ReplaceAll(macStr, "-", ":"))
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mac address")
+		return
+	}
+	pqMac := pqtype.Macaddr{Addr: hw, Valid: true}
+	ctx := r.Context()
+
+	_ = api.db.Queries.DeleteEndpointSnapshots(ctx, pqMac)
+	_ = api.db.Queries.DeleteEndpointEvents(ctx, pqMac)
+	_ = api.db.Queries.DeleteEndpoint(ctx, pqMac)
+
+	if api.redis != nil {
+		_ = api.redis.DeleteProfile(ctx, macStr)
+	}
+
+	canonical := store.CanonicalMAC(macStr)
+	logHTTP().Info("endpoint flushed", "mac", canonical)
+	writeJSON(w, http.StatusOK, map[string]any{"message": "flushed", "mac": canonical})
 }
 
 // --- Signatures CRUD ---
@@ -447,7 +556,7 @@ func (api *API) handleSignatureByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	idStr := extractPathParam(r.URL.Path, "/api/v1/signatures/")
+	idStr := extractPathParam(r.URL.Path, "/signatures/")
 	id, err := strconv.Atoi(idStr)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "valid signature id required")
@@ -990,4 +1099,93 @@ func (api *API) handleSignaturesExport(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Disposition", "attachment; filename=manual_signatures.json")
 	writeJSON(w, http.StatusOK, export)
+}
+
+// @Summary Get profile snapshot history
+// @Description Returns a paginated list of profile state snapshots for a given MAC, ordered newest-first.
+// @Tags Endpoints
+// @Produce json
+// @Param mac path string true "MAC address"
+// @Param limit query int false "Max results (default 50, max 1000)"
+// @Param offset query int false "Offset for pagination"
+// @Success 200 {object} map[string]any
+// @Failure 400 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @Security BearerAuth
+// @Router /api/v1/endpoints/{mac}/snapshots [get]
+func (api *API) handleEndpointSnapshots(w http.ResponseWriter, r *http.Request, macStr string) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if api.db == nil {
+		writeError(w, http.StatusServiceUnavailable, "database not available")
+		return
+	}
+
+	hw, err := net.ParseMAC(macStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mac address")
+		return
+	}
+
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 || limit > 1000 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	pqMac := pqtype.Macaddr{Addr: hw, Valid: true}
+	snapshots, err := api.db.Queries.ListProfileSnapshots(r.Context(), sqlcdb.ListProfileSnapshotsParams{
+		Mac:    pqMac,
+		Limit:  int32(limit),
+		Offset: int32(offset),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		logHTTP().Error("list snapshots failed", "error", err)
+		return
+	}
+	snResp := make([]profileSnapshotResponse, len(snapshots))
+	for i, s := range snapshots {
+		snResp[i] = snapshotToResponse(s)
+	}
+
+	count, _ := api.db.Queries.CountProfileSnapshots(r.Context(), pqMac)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":  snResp,
+		"total":  count,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// --- Snapshot helpers ---
+
+// buildCachedProfile constructs a store.CachedProfile from HTTP profile request + match result.
+func buildCachedProfile(mac string, req engine.ProfileRequest, result *engine.MatchResult) *store.CachedProfile {
+	p := &store.CachedProfile{
+		MAC:             mac,
+		DHCPFingerprint: req.DHCPFingerprint,
+		DHCPVendor:      req.DHCPVendor,
+		Hostname:        req.Hostname,
+		ProfileSource:   "dhcp",
+	}
+	if result != nil {
+		p.DeviceName = result.DeviceName
+		p.DeviceClass = result.DeviceClass
+		p.Manufacturer = result.Manufacturer
+		p.OSName = result.OSName
+		p.Version = result.Version
+		if result.Score != 0 {
+			p.Score = fmt.Sprintf("%d", result.Score)
+		}
+		if result.Source == "cloud" {
+			p.ProfileSource = "cloud"
+		}
+	}
+	return p
 }

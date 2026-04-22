@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all profiler-specific configuration parsed from environment variables.
@@ -18,6 +20,7 @@ type Config struct {
 	// DHCP Listener
 	DHCPEnabled bool
 	DHCPListen  string // e.g. ":6767"
+	DHCPMode    string // "proactive" (default) or "conservative"
 
 	// Fingerbank
 	FBAPIKey       string
@@ -30,31 +33,46 @@ type Config struct {
 
 	// Docs
 	EnableDocs bool
+
+	// Redis (optional — graceful degradation when host is empty)
+	RedisHost     string
+	RedisPort     string
+	RedisPassword string
+	RedisDB       int
+	RedisTTL      time.Duration
 }
 
 // CloudMode controls when the Fingerbank cloud API fallback is active.
 type CloudMode int
 
 const (
-	CloudModeAuto  CloudMode = iota // enable cloud when API key is set
-	CloudModeOn                     // always enable (requires API key)
-	CloudModeOff                    // never use cloud
+	CloudModeAuto CloudMode = iota // enable cloud when API key is set
+	CloudModeOn                    // always enable (requires API key)
+	CloudModeOff                   // never use cloud
 )
 
 // Load reads all URSA_PROFILER_* and related env vars into a Config.
 func Load() (*Config, error) {
 	c := &Config{
-		HTTPPort:   envDefault("PROFILER_HTTP_PORT", "8080"),
-		AppEnv:     envAppEnv("APP_ENV", "development"),
-		PGDSN:      strings.TrimSpace(os.Getenv("URSA_PG_DSN")),
-		DHCPEnabled: envBool("URSA_PROFILER_DHCP_ENABLED", true),
-		DHCPListen:  envDefault("URSA_PROFILER_DHCP_LISTEN", ":6767"),
-		FBAPIKey:    strings.TrimSpace(os.Getenv("URSA_PROFILER_FB_API_KEY")),
-		FBSyncCron:  envDefault("URSA_PROFILER_FB_SYNC_CRON", "0 3 * * *"),
-		FBDBPath:    envDefault("URSA_PROFILER_FB_DB_PATH", "./data/fingerbank"),
-		FBSeedDB:   strings.TrimSpace(os.Getenv("URSA_PROFILER_FB_SEED_DB")),
+		HTTPPort:      envDefault("PROFILER_HTTP_PORT", "8080"),
+		AppEnv:        envAppEnv("APP_ENV", "development"),
+		PGDSN:         strings.TrimSpace(os.Getenv("URSA_PG_DSN")),
+		DHCPEnabled:   envBool("URSA_PROFILER_DHCP_ENABLED", true),
+		DHCPListen:    envDefault("URSA_PROFILER_DHCP_LISTEN", ":6767"),
+		DHCPMode:      envDefault("URSA_PROFILER_DHCP_MODE", "proactive"),
+		FBAPIKey:      strings.TrimSpace(os.Getenv("URSA_PROFILER_FB_API_KEY")),
+		FBSyncCron:    envDefault("URSA_PROFILER_FB_SYNC_CRON", "0 3 * * *"),
+		FBDBPath:      envDefault("URSA_PROFILER_FB_DB_PATH", "./data/fingerbank"),
+		FBSeedDB:      strings.TrimSpace(os.Getenv("URSA_PROFILER_FB_SEED_DB")),
 		TLSSkipVerify: envBool("URSA_PROFILER_TLS_SKIP_VERIFY", false),
-		EnableDocs:  envBool("URSA_ENABLE_DOCS", true),
+		EnableDocs:    envBool("URSA_ENABLE_DOCS", true),
+
+		// Redis
+		RedisHost:     strings.TrimSpace(os.Getenv("URSA_REDIS_HOST")),
+		RedisPort:     envDefault("URSA_REDIS_PORT", "6379"),
+		RedisPassword: strings.TrimSpace(os.Getenv("URSA_REDIS_PASSWORD")),
+		RedisDB:       envInt("URSA_REDIS_DB", 0),
+		RedisTTL:      envDuration("URSA_PROFILER_REDIS_TTL", 24*time.Hour),
 	}
 
 	// Parse cloud mode
@@ -125,4 +143,28 @@ func envAppEnv(key, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return d
 }
