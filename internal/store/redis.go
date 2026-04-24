@@ -117,6 +117,12 @@ func (r *RedisStore) Close() error {
 	return r.client.Close()
 }
 
+// Client returns the underlying *redis.Client for use in sub-systems that need
+// direct Redis access (e.g. RedisCloudQueue).
+func (r *RedisStore) Client() *redis.Client {
+	return r.client
+}
+
 // GetProfile fetches a cached device profile by MAC address.
 // Returns (nil, nil) when the key does not exist.
 func (r *RedisStore) GetProfile(ctx context.Context, mac string) (*CachedProfile, error) {

@@ -3,11 +3,9 @@ package grpcapi
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sqlc-dev/pqtype"
@@ -30,17 +28,17 @@ import (
 // Server implements the ContextProvider gRPC service for the profiler.
 type Server struct {
 	contextv1.UnimplementedContextProviderServer
-	eng      *engine.Engine
-	pg       *store.PostgresStore  // may be nil
-	redis    *store.RedisStore     // may be nil
-	fbAPI    *fingerbank.APIClient // may be nil
-	notifier *Notifier
-	grpcSrv  *grpc.Server
-	inFlight sync.Map // key: canonical MAC → struct{}, prevents duplicate background lookups
+	eng        *engine.Engine
+	pg         *store.PostgresStore    // may be nil
+	redis      *store.RedisStore       // may be nil
+	fbAPI      *fingerbank.APIClient   // may be nil
+	notifier   *Notifier
+	grpcSrv    *grpc.Server
+	cloudQueue *store.RedisCloudQueue  // may be nil
 }
 
 // NewServer creates a gRPC context provider server.
-func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier, redis *store.RedisStore, fbAPI *fingerbank.APIClient) *Server {
+func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier, redis *store.RedisStore, fbAPI *fingerbank.APIClient, cloudQueue *store.RedisCloudQueue) *Server {
 	gs := grpc.NewServer(
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
 			MinTime:             5 * time.Second,
@@ -52,12 +50,13 @@ func NewServer(eng *engine.Engine, pg *store.PostgresStore, notifier *Notifier, 
 		}),
 	)
 	s := &Server{
-		eng:      eng,
-		pg:       pg,
-		redis:    redis,
-		fbAPI:    fbAPI,
-		notifier: notifier,
-		grpcSrv:  gs,
+		eng:        eng,
+		pg:         pg,
+		redis:      redis,
+		fbAPI:      fbAPI,
+		notifier:   notifier,
+		grpcSrv:    gs,
+		cloudQueue: cloudQueue,
 	}
 	contextv1.RegisterContextProviderServer(gs, s)
 
@@ -98,11 +97,9 @@ func (s *Server) GetDeviceContext(ctx context.Context, req *contextv1.DeviceCont
 	// 1. Redis cache hit — fast path
 	if s.redis != nil {
 		if profile, err := s.redis.GetProfile(ctx, canonical); err == nil && profile != nil {
-			// If RADIUS is seeing this MAC and cloud hasn't run yet, enrich in background.
+			// If RADIUS is seeing this MAC and cloud hasn't run yet, enrich via queue.
 			if s.fbAPI != nil && profile.CloudLookupStatus != "done" {
-				if _, alreadyInFlight := s.inFlight.LoadOrStore(canonical, struct{}{}); !alreadyInFlight {
-					go s.backgroundLookup(canonical)
-				}
+				s.enqueueCloudLookup(ctx, canonical)
 			}
 			logGRPC().Debug("GetDeviceContext: cache hit", "mac", canonical)
 			return &contextv1.DeviceContextResponse{
@@ -133,13 +130,11 @@ func (s *Server) GetDeviceContext(ctx context.Context, req *contextv1.DeviceCont
 						logGRPC().Warn("redis set failed", "error", e)
 					}
 				}
-				// If RADIUS is seeing this MAC and cloud hasn't run yet, enrich in background.
-				if s.fbAPI != nil && profile.CloudLookupStatus != "done" {
-					if _, alreadyInFlight := s.inFlight.LoadOrStore(canonical, struct{}{}); !alreadyInFlight {
-						go s.backgroundLookup(canonical)
-					}
-				}
-				logGRPC().Debug("GetDeviceContext: pg hit", "mac", canonical)
+			// If RADIUS is seeing this MAC and cloud hasn't run yet, enrich via queue.
+			if s.fbAPI != nil && profile.CloudLookupStatus != "done" {
+				s.enqueueCloudLookup(ctx, canonical)
+			}
+			logGRPC().Debug("GetDeviceContext: pg hit", "mac", canonical)
 				return &contextv1.DeviceContextResponse{
 					Source: "profiler",
 					Status: "ready",
@@ -190,9 +185,7 @@ func (s *Server) GetDeviceContext(ctx context.Context, req *contextv1.DeviceCont
 	}
 
 	if s.fbAPI != nil {
-		if _, alreadyInFlight := s.inFlight.LoadOrStore(canonical, struct{}{}); !alreadyInFlight {
-			go s.backgroundLookup(canonical)
-		}
+		s.enqueueCloudLookup(ctx, canonical)
 	}
 
 	logGRPC().Debug("GetDeviceContext: miss, triggering async lookup", "mac", canonical)
@@ -203,179 +196,17 @@ func (s *Server) GetDeviceContext(ctx context.Context, req *contextv1.DeviceCont
 	}, nil
 }
 
-// backgroundLookup calls the Fingerbank cloud API for a MAC with no cached profile,
-// then writes the result to Redis + PG and notifies subscribers via WatchContextChanges.
-func (s *Server) backgroundLookup(mac string) {
-	defer s.inFlight.Delete(mac)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-	defer cancel()
-
-	// Wait briefly for a DHCP packet to arrive — DHCP listener enriches the profile
-	// with a full fingerprint, making the cloud lookup more accurate (or redundant).
-	select {
-	case <-time.After(5 * time.Second):
-	case <-ctx.Done():
+// enqueueCloudLookup enqueues the MAC for background lookup via the Redis Streams queue.
+// If no cloud queue is configured (Redis unavailable at startup), it is a no-op.
+func (s *Server) enqueueCloudLookup(ctx context.Context, mac string) {
+	if s.cloudQueue == nil {
 		return
 	}
-
-	// Re-check Redis: if cloud was already done (DHCP called cloud during the wait), skip.
-	if s.redis != nil {
-		if cached, err := s.redis.GetProfile(ctx, mac); err == nil && cached != nil && cached.CloudLookupStatus == "done" {
-			logGRPC().Debug("backgroundLookup: cloud already done during wait, skipping", "mac", mac)
-			return
-		}
+	job := store.CloudLookupJob{MAC: mac}
+	// Best-effort; errors are logged but not returned to the caller.
+	if _, err := s.cloudQueue.EnqueueCloudLookup(ctx, job); err != nil {
+		logGRPC().Warn("enqueueCloudLookup failed", "mac", mac, "error", err)
 	}
-
-	// Build interrogation request; try to enrich with stored DHCP signals.
-	ireq := fingerbank.InterrogateRequest{MAC: mac}
-	var pqMac pqtype.Macaddr
-	var existingFpHash sql.NullInt32
-
-	if s.pg != nil {
-		pqMac = parseMACToPQ(mac)
-		if pqMac.Valid {
-			if ep, err := s.pg.Queries.GetEndpoint(ctx, pqMac); err == nil {
-				ireq.DHCPFingerprint = ep.DhcpFingerprint.String
-				ireq.DHCPVendor = ep.DhcpVendor.String
-				ireq.Hostname = ep.Hostname.String
-				existingFpHash = ep.FpHash
-
-				// Check if we already have a cached cloud response for this fingerprint.
-				// If so, skip the API call and use stored data.
-				if ep.FpHash.Valid {
-					if cached, err := s.pg.Queries.GetCachedCloudResponse(ctx, ep.FpHash.Int32); err == nil && cached.RawCloudResponse.Valid {
-						logGRPC().Debug("backgroundLookup: cloud response cache hit, skipping API call", "mac", mac, "fp_hash", ep.FpHash.Int32)
-						// Populate Redis from endpoint data (it already contains the cloud response result).
-						profile := &store.CachedProfile{
-							MAC:               mac,
-							DeviceName:        ep.DeviceName.String,
-							DeviceClass:       ep.DeviceClass.String,
-							Manufacturer:      ep.Manufacturer.String,
-							OSName:            ep.OsName.String,
-							Version:           ep.Version.String,
-							ProfileSource:     "cloud_cache",
-							CloudLookupStatus: "done",
-						}
-						if s.redis != nil {
-							_ = s.redis.SetProfile(ctx, mac, profile, s.redis.TTL)
-						}
-						return
-					}
-				}
-			}
-		}
-	}
-
-	resp, err := s.fbAPI.Interrogate(ireq)
-	if err != nil || resp == nil {
-		logGRPC().Debug("background cloud lookup failed", "mac", mac, "error", err)
-		// Write failed/not-found marker with short TTL to avoid hammering
-		lkStatus := "failed"
-		if err == nil {
-			lkStatus = "not_found"
-		}
-		if s.redis != nil {
-			_ = s.redis.SetProfile(ctx, mac, &store.CachedProfile{
-				MAC: mac, CloudLookupStatus: lkStatus,
-			}, 1*time.Hour)
-		}
-		return
-	}
-
-	profile := &store.CachedProfile{
-		MAC:               mac,
-		DeviceName:        resp.DeviceName,
-		Score:             fmt.Sprintf("%d", resp.Score),
-		Version:           resp.Version,
-		ProfileSource:     "cloud",
-		CloudLookupStatus: "done",
-		LastSeen:          time.Now().UTC().Format("2006-01-02T15:04:05Z"),
-	}
-	if len(resp.Device.Parents) > 0 {
-		profile.DeviceClass = resp.Device.Parents[len(resp.Device.Parents)-1].Name
-	}
-	if resp.Manufacturer != nil {
-		profile.Manufacturer = resp.Manufacturer.Name
-	}
-	if resp.OperatingSystem != nil {
-		profile.OSName = resp.OperatingSystem.Name
-	}
-	// Local OUI enrichment
-	if vendor, e := s.eng.Store().GetOUI(normalizeOUI(mac)); e == nil {
-		if profile.Manufacturer == "" {
-			profile.Manufacturer = vendor.Name
-		}
-		profile.OUI = vendor.MAC
-	}
-
-	// Write to Redis
-	if s.redis != nil {
-		_ = s.redis.SetProfile(ctx, mac, profile, s.redis.TTL)
-	}
-
-	// Persist to PG: endpoint + snapshot + raw cloud response.
-	if s.pg != nil && pqMac.Valid {
-		ep := sqlcdb.UpsertEndpointParams{
-			Mac:          pqMac,
-			DeviceName:   nullStr(profile.DeviceName),
-			DeviceClass:  nullStr(profile.DeviceClass),
-			Manufacturer: nullStr(profile.Manufacturer),
-			OsName:       nullStr(profile.OSName),
-			Version:      nullStr(profile.Version),
-			Score:        sql.NullInt16{Int16: int16(resp.Score), Valid: true},
-			DeviceID:     sql.NullInt32{Int32: int32(resp.Device.ID), Valid: resp.Device.ID != 0},
-			FpHash:       existingFpHash,
-		}
-		if err := s.pg.Queries.UpsertEndpoint(ctx, ep); err != nil {
-			logGRPC().Warn("background lookup: upsert endpoint failed", "error", err)
-		}
-
-		// Close any current snapshot before inserting a new one.
-		_ = s.pg.Queries.CloseCurrentSnapshot(ctx, sqlcdb.CloseCurrentSnapshotParams{
-			Mac:        pqMac,
-			LastSeenAt: time.Now().UTC(),
-		})
-
-		snapParams := sqlcdb.InsertProfileSnapshotParams{
-			Mac:          pqMac,
-			DeviceName:   nullStr(profile.DeviceName),
-			DeviceClass:  nullStr(profile.DeviceClass),
-			Manufacturer: nullStr(profile.Manufacturer),
-			OsName:       nullStr(profile.OSName),
-			Version:      nullStr(profile.Version),
-			Score:        sql.NullInt16{Int16: int16(resp.Score), Valid: true},
-			DeviceID:     sql.NullInt32{Int32: int32(resp.Device.ID), Valid: resp.Device.ID != 0},
-			Source:       "cloud",
-			FpHash:       existingFpHash,
-		}
-		if snapRow, err := s.pg.Queries.InsertProfileSnapshot(ctx, snapParams); err != nil {
-			logGRPC().Warn("background lookup: insert snapshot failed", "error", err)
-		} else if rawJSON, err := json.Marshal(resp); err == nil {
-			// Store raw cloud response for deduplication (GetCachedCloudResponse).
-			_ = s.pg.Queries.UpdateSnapshotCloudResponse(ctx, sqlcdb.UpdateSnapshotCloudResponseParams{
-				ID:               snapRow.ID,
-				RawCloudResponse: pqtype.NullRawMessage{RawMessage: rawJSON, Valid: true},
-			})
-		}
-
-		// Log background_lookup event.
-		_, _ = s.pg.Queries.InsertProfileEvent(ctx, sqlcdb.InsertProfileEventParams{
-			Mac:       pqMac,
-			EventType: "background_lookup",
-			Source:    "cloud",
-		})
-	}
-
-	// Notify all WatchContextChanges subscribers
-	s.notifier.Publish(&contextv1.ContextChange{
-		Mac:       mac,
-		Source:    "profiler",
-		Type:      contextv1.ChangeType_CHANGE_TYPE_CREATED,
-		ChangedAt: timestamppb.Now(),
-	})
-
-	logGRPC().Info("background cloud lookup completed", "mac", mac, "device", profile.DeviceName, "score", profile.Score)
 }
 
 // GetNASContext returns context for a NAS/AP device.

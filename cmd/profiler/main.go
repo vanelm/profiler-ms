@@ -41,6 +41,7 @@ import (
 	"profiler/internal/config"
 	sqlcdb "profiler/internal/db"
 	"profiler/internal/dhcp"
+	"profiler/internal/cloudworker"
 	"profiler/internal/engine"
 	"profiler/internal/fingerbank"
 	"profiler/internal/grpcapi"
@@ -173,8 +174,25 @@ func run() error {
 	// Context change notifier (pub/sub hub for gRPC WatchContextChanges)
 	notifier := grpcapi.NewNotifier()
 
+	// Redis Streams cloud lookup queue — initialised only when Redis is available.
+	var cloudQueue *store.RedisCloudQueue
+	if redisStore != nil {
+		cq, err := store.NewRedisCloudQueue(redisStore.Client())
+		if err != nil {
+			slogger.Warn("cloud queue init failed, cloud lookups disabled", "error", err)
+		} else {
+			cloudQueue = cq
+		}
+	}
+
 	// gRPC ContextProvider server
-	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier, redisStore, fbAPI)
+	grpcSrv := grpcapi.NewServer(eng, pgStore, notifier, redisStore, fbAPI, cloudQueue)
+
+	// Start cloud lookup worker if both Redis queue and Fingerbank API are available.
+	if cloudQueue != nil && fbAPI != nil {
+		worker := cloudworker.New(cloudQueue, pgStore, fbAPI, eng, notifier, redisStore)
+		go worker.Start(ctx)
+	}
 
 	// DHCP listener (passive collector)
 	if cfg.DHCPEnabled {
