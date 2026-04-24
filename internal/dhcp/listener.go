@@ -117,6 +117,37 @@ func (l *Listener) handlePacket(ctx context.Context, data []byte, src *net.UDPAd
 	if l.redis != nil {
 		cachedProfile, _ = l.redis.GetProfile(ctx, req.MACStr)
 	}
+
+	// Redis miss — check PG to reconstruct cache from persisted state.
+	// This handles TTL expiry without treating known devices as "first seen" again.
+	if cachedProfile == nil && l.queries != nil {
+		pqMac := pqtype.Macaddr{Addr: req.MAC, Valid: true}
+		if ep, err := l.queries.GetEndpoint(ctx, pqMac); err == nil {
+			// Rebuild minimal CachedProfile from PG endpoint.
+			cloudStatus := ""
+			if ep.DeviceID.Valid {
+				cloudStatus = "done"
+			}
+			cachedProfile = &store.CachedProfile{
+				MAC:               req.MACStr,
+				DeviceName:        ep.DeviceName.String,
+				DeviceClass:       ep.DeviceClass.String,
+				FPHash:            ep.FpHash.Int32,
+				ProfileSource:     "dhcp",
+				CloudLookupStatus: cloudStatus,
+			}
+			// Re-populate Redis so subsequent packets get early-return.
+			if l.redis != nil {
+				ttl := 4 * time.Hour
+				if cloudStatus == "done" {
+					ttl = l.redis.TTL
+				}
+				_ = l.redis.SetProfile(ctx, req.MACStr, cachedProfile, ttl)
+			}
+			logDHCP().Debug("redis miss: restored from pg", "mac", req.MACStr, "fp_hash", ep.FpHash.Int32)
+		}
+	}
+
 	inCache := cachedProfile != nil
 
 	// conservative: ignore MACs RADIUS hasn't queried yet.
