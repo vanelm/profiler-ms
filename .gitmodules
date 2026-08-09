@@ -1,4 +1,4 @@
 [submodule "internal/shared"]
 	path = internal/shared
-	url = https://github.com/vanelm/ursa-shared.git
+	url = https://github.com/Vanelm-Wave/ursa-shared.git
 	branch = devel
